@@ -759,8 +759,173 @@ def test_po_supplier_and_rekap_piutang(erp_env):
     assert acc_sum["total_po_supplier"] == 5_550_000.0
     assert acc_sum["total_sisa_supplier"] == 0.0
 
-    # Only Owner can delete PO Supplier
-    del_denied, _ = services.hapus_po_supplier(staf1, po_sup.id)
-    assert not del_denied
-    del_ok, _ = services.hapus_po_supplier(owner, po_sup.id)
+    # Staf 2 & PPIC cannot delete PO Supplier; Staf 1 & Owner can delete
+    del_denied_s2, _ = services.hapus_po_supplier(staf2, po_sup.id)
+    assert not del_denied_s2
+    del_denied_ppic, _ = services.hapus_po_supplier(ppic, po_sup.id)
+    assert not del_denied_ppic
+    del_ok, _ = services.hapus_po_supplier(staf1, po_sup.id)
     assert del_ok
+
+
+# --- 10. MULTI-ITEM PO, SPESIFIKASI PRODUK, EDIT & HAPUS PO ---
+def test_multi_item_po_edit_delete_and_pdf(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # 1) Staf 2 creates a multi-item Customer PO with Spesifikasi Produk
+    jo, msg = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-MULTI-01",
+            "nama_klien": "PT Maju Presisi",
+            "deadline": str(date.today() + timedelta(days=10)),
+            "dp_masuk": 2_000_000,
+            "items": [
+                {
+                    "nama_item": "Shaft Stainless",
+                    "spesifikasi": "SUS304 Dia. 32mm x 450mm, toleransi ±0.02mm",
+                    "qty": 5,
+                    "satuan": "pcs",
+                    "harga_satuan": 600_000,
+                },
+                {
+                    "nama_item": "Flange Mounting",
+                    "spesifikasi": "SS400 tebal 12mm, 6 lubang M10, powder coating",
+                    "qty": 10,
+                    "satuan": "pcs",
+                    "harga_satuan": 250_000,
+                },
+            ],
+        },
+    )
+    assert jo is not None, msg
+    assert jo.qty_order == 15
+    assert jo.open_qty == 15
+    assert jo.total_nilai_po == 5_500_000.0
+    assert "+1 item lainnya" in jo.deskripsi_jasa
+    assert "SUS304" in jo.spesifikasi_produk
+    assert "SS400" in jo.spesifikasi_produk
+    parsed_items = services.get_job_order_items(jo)
+    assert len(parsed_items) == 2
+
+    # Partial shipment of 4 units
+    jo_shipped, _ = services.proses_surat_jalan(staf1, jo.id, 4)
+    assert jo_shipped.open_qty == 11
+
+    # Staf 1 & PPIC cannot edit or delete Customer PO
+    ed_denied, _ = services.edit_job_order(
+        staf1,
+        jo.id,
+        {"no_po": "PO-MULTI-01", "nama_klien": "PT Maju Presisi", "deadline": str(date.today()), "items": parsed_items},
+    )
+    assert ed_denied is None
+    del_denied, _ = services.hapus_job_order(staf1, jo.id)
+    assert not del_denied
+
+    # Cannot reduce total qty below already-shipped qty (4)
+    bad_qty, _ = services.edit_job_order(
+        staf2,
+        jo.id,
+        {
+            "no_po": "PO-MULTI-01",
+            "nama_klien": "PT Maju Presisi",
+            "deadline": str(date.today() + timedelta(days=12)),
+            "dp_masuk": 2_000_000,
+            "items": [{"nama_item": "Shaft Stainless", "spesifikasi": "SUS304", "qty": 3, "satuan": "pcs", "harga_satuan": 1_000_000}],
+        },
+    )
+    assert bad_qty is None
+
+    # Staf 2 edits PO: adds a 3rd item and updates specs -> open_qty adjusts cleanly (20 - 4 = 16)
+    jo_edited, msg_ed = services.edit_job_order(
+        staf2,
+        jo.id,
+        {
+            "no_po": "PO-MULTI-01-REV",
+            "nama_klien": "PT Maju Presisi",
+            "deadline": str(date.today() + timedelta(days=14)),
+            "dp_masuk": 2_000_000,
+            "items": [
+                *parsed_items,
+                {
+                    "nama_item": "Bushing Bronze",
+                    "spesifikasi": "Bronze C93200 OD 40mm ID 32mm",
+                    "qty": 5,
+                    "satuan": "set",
+                    "harga_satuan": 300_000,
+                },
+            ],
+        },
+    )
+    assert jo_edited is not None, msg_ed
+    assert jo_edited.no_po == "PO-MULTI-01-REV"
+    assert jo_edited.qty_order == 20
+    assert jo_edited.open_qty == 16
+    assert jo_edited.total_nilai_po == 7_000_000.0
+    assert len(services.get_job_order_items(jo_edited)) == 3
+
+    # Multi-item Invoice & Surat Jalan PDFs render cleanly
+    inv_pdf = pdf_gen.generate_dokumen_pdf(jo_edited, "INVOICE")
+    sj_pdf = pdf_gen.generate_dokumen_pdf(jo_edited, "SURAT JALAN", qty_kirim=4)
+    assert inv_pdf.startswith(b"%PDF-") and len(inv_pdf) > 10_000
+    assert sj_pdf.startswith(b"%PDF-") and len(sj_pdf) > 10_000
+
+    # Staf 2 can delete Customer PO
+    ok_del_jo, _ = services.hapus_job_order(staf2, jo_edited.id)
+    assert ok_del_jo
+
+    # 2) Staf 1 creates & edits multi-item PO Supplier with PPN
+    po_sup, msg_s = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-MULTI-01",
+            "nama_supplier": "PT Logam Nusantara",
+            "jatuh_tempo": str(date.today() + timedelta(days=14)),
+            "ppn_persen": 11.0,
+            "dibayar": 1_000_000,
+            "items": [
+                {"nama_item": "AS SUS304", "spesifikasi": "Dia. 35mm panjang 6m", "qty": 2, "satuan": "batang", "harga_satuan": 1_500_000},
+                {"nama_item": "Plat SS400", "spesifikasi": "Tebal 12mm x 1200x2400mm", "qty": 1, "satuan": "lembar", "harga_satuan": 2_000_000},
+            ],
+        },
+    )
+    assert po_sup is not None, msg_s
+    assert po_sup.qty == 3
+    assert po_sup.total_nilai == 5_550_000.0  # 5,000,000 + 11%
+    assert len(services.get_po_supplier_items(po_sup)) == 2
+
+    # Staf 2 & PPIC blocked from editing PO Supplier
+    assert services.edit_po_supplier(staf2, po_sup.id, {"no_po_supplier": "X", "nama_supplier": "Y", "jatuh_tempo": str(date.today()), "items": services.get_po_supplier_items(po_sup)})[0] is None
+    assert services.edit_po_supplier(ppic, po_sup.id, {"no_po_supplier": "X", "nama_supplier": "Y", "jatuh_tempo": str(date.today()), "items": services.get_po_supplier_items(po_sup)})[0] is None
+
+    # Staf 1 edits PO Supplier -> adds 3rd item
+    po_sup_ed, msg_se = services.edit_po_supplier(
+        staf1,
+        po_sup.id,
+        {
+            "no_po_supplier": "PO-SUP-MULTI-01-REV",
+            "nama_supplier": "PT Logam Nusantara",
+            "jatuh_tempo": str(date.today() + timedelta(days=20)),
+            "ppn_persen": 11.0,
+            "dibayar": 1_000_000,
+            "status_barang": "Diterima Sebagian",
+            "items": [
+                *services.get_po_supplier_items(po_sup),
+                {"nama_item": "Baut M10", "spesifikasi": "SUS304 panjang 40mm + mur", "qty": 100, "satuan": "pcs", "harga_satuan": 5_000},
+            ],
+        },
+    )
+    assert po_sup_ed is not None, msg_se
+    assert po_sup_ed.no_po_supplier == "PO-SUP-MULTI-01-REV"
+    assert po_sup_ed.qty == 103
+    assert po_sup_ed.total_nilai == 6_105_000.0  # 5,500,000 + 11%
+    assert po_sup_ed.status_barang == "Diterima Sebagian"
+
+    sup_pdf = pdf_gen.generate_po_supplier_pdf(po_sup_ed)
+    assert sup_pdf.startswith(b"%PDF-") and len(sup_pdf) > 10_000
+
+    # Owner can also delete PO Supplier
+    assert services.hapus_po_supplier(owner, po_sup_ed.id)[0] is True

@@ -1,6 +1,7 @@
 import os
 from datetime import date
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
@@ -647,6 +648,158 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                     ui.button("Hapus", icon="delete", color="red", on_click=del_pph).props("size=xs flat")
 
 
+# --- HELPER UI MULTI-ITEM & SPESIFIKASI PRODUK PO ---
+def _build_po_items_editor(
+    initial_items: Optional[list[dict]] = None,
+    on_change=None,
+    item_label: str = "Nama Produk / Jasa",
+) -> dict:
+    """Komponen editor baris item dinamis untuk 1 PO dengan banyak item + kolom Spesifikasi Produk."""
+    rows_state: list[dict] = []
+    if initial_items:
+        for it in initial_items:
+            rows_state.append(
+                {
+                    "nama_item": str(it.get("nama_item", "")),
+                    "spesifikasi": str(it.get("spesifikasi", "")),
+                    "qty": int(it.get("qty", 1) or 1),
+                    "satuan": str(it.get("satuan", "pcs") or "pcs"),
+                    "harga_satuan": float(it.get("harga_satuan", 0.0) or 0.0),
+                }
+            )
+    if not rows_state:
+        rows_state.append({"nama_item": "", "spesifikasi": "", "qty": 1, "satuan": "pcs", "harga_satuan": 0.0})
+
+    def _notify_change():
+        if on_change:
+            on_change()
+
+    with ui.row().classes("w-full justify-between items-center mt-2 mb-1"):
+        ui.label("Daftar Item & Spesifikasi Produk (bisa lebih dari 1 item dalam 1 PO)").classes(
+            "text-xs font-bold text-slate-700"
+        )
+
+        def tambah_baris():
+            rows_state.append({"nama_item": "", "spesifikasi": "", "qty": 1, "satuan": "pcs", "harga_satuan": 0.0})
+            render_rows()
+            _notify_change()
+
+        ui.button("+ Tambah Item", icon="add", on_click=tambah_baris).props("size=xs color=indigo outline")
+
+    container = ui.column().classes("w-full gap-2")
+
+    def render_rows():
+        container.clear()
+        with container:
+            for idx, row in enumerate(rows_state):
+                with ui.card().classes("w-full p-2 bg-slate-50 border border-slate-200"):
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                        ui.badge(f"#{idx + 1}", color="indigo")
+                        in_nama = (
+                            ui.input(item_label, value=row["nama_item"])
+                            .classes("w-52")
+                            .props("outlined dense bg-color=white")
+                        )
+                        in_spec = (
+                            ui.input("Spesifikasi Produk (ukuran/material/ket.)", value=row["spesifikasi"])
+                            .classes("flex-1 min-w-[200px]")
+                            .props("outlined dense bg-color=white")
+                        )
+                        in_qty = (
+                            ui.number("Qty", value=row["qty"], min=1, format="%.0f")
+                            .classes("w-20")
+                            .props("outlined dense bg-color=white")
+                        )
+                        in_sat = (
+                            ui.input("Satuan", value=row["satuan"])
+                            .classes("w-20")
+                            .props("outlined dense bg-color=white")
+                        )
+                        in_harga = (
+                            ui.number("Harga Satuan (Rp)", value=row["harga_satuan"], min=0)
+                            .classes("w-36")
+                            .props("outlined dense bg-color=white")
+                        )
+                        sub_init = round(int(row["qty"] or 0) * float(row["harga_satuan"] or 0), 2)
+                        lbl_sub = ui.label(f"Rp {sub_init:,.0f}").classes("text-xs font-semibold text-blue-700 w-28 text-right")
+
+                        def _sync_row(r=row, n_el=in_nama, s_el=in_spec, q_el=in_qty, sat_el=in_sat, h_el=in_harga, l_sub=lbl_sub):
+                            r["nama_item"] = n_el.value or ""
+                            r["spesifikasi"] = s_el.value or ""
+                            try:
+                                q_val = int(q_el.value or 0)
+                            except (TypeError, ValueError):
+                                q_val = 0
+                            try:
+                                h_val = float(h_el.value or 0.0)
+                            except (TypeError, ValueError):
+                                h_val = 0.0
+                            r["qty"] = q_val
+                            r["satuan"] = (sat_el.value or "pcs").strip() or "pcs"
+                            r["harga_satuan"] = h_val
+                            l_sub.set_text(f"Rp {max(0.0, q_val * h_val):,.0f}")
+                            _notify_change()
+
+                        for el in (in_nama, in_spec, in_qty, in_sat, in_harga):
+                            el.on_value_change(lambda _e, fn=_sync_row: fn())
+
+                        if len(rows_state) > 1:
+                            def _hapus_baris(i=idx):
+                                rows_state.pop(i)
+                                render_rows()
+                                _notify_change()
+
+                            ui.button(icon="delete", color="red", on_click=_hapus_baris).props("size=xs flat round")
+
+    render_rows()
+
+    def get_items() -> list[dict]:
+        return [dict(r) for r in rows_state]
+
+    def set_items(new_items: list[dict]):
+        rows_state.clear()
+        for it in new_items:
+            rows_state.append(
+                {
+                    "nama_item": str(it.get("nama_item", "")),
+                    "spesifikasi": str(it.get("spesifikasi", "")),
+                    "qty": int(it.get("qty", 1) or 1),
+                    "satuan": str(it.get("satuan", "pcs") or "pcs"),
+                    "harga_satuan": float(it.get("harga_satuan", 0.0) or 0.0),
+                }
+            )
+        if not rows_state:
+            rows_state.append({"nama_item": "", "spesifikasi": "", "qty": 1, "satuan": "pcs", "harga_satuan": 0.0})
+        render_rows()
+        _notify_change()
+
+    def get_totals() -> dict:
+        total_qty = sum(int(r.get("qty") or 0) for r in rows_state)
+        subtotal = round(
+            sum(max(0, int(r.get("qty") or 0)) * max(0.0, float(r.get("harga_satuan") or 0.0)) for r in rows_state),
+            2,
+        )
+        return {"count": len(rows_state), "total_qty": total_qty, "subtotal": subtotal}
+
+    return {"get_items": get_items, "set_items": set_items, "get_totals": get_totals}
+
+
+def _render_po_items_preview(items: list[dict], show_prices: bool = True):
+    """Tampilkan ringkasan daftar item + spesifikasi produk secara rapi di dalam kartu PO."""
+    if not items:
+        return
+    with ui.column().classes("w-full gap-0.5 mt-1 pl-2 border-l-2 border-slate-200"):
+        for idx, it in enumerate(items, start=1):
+            spec_txt = f" | Spek: {it['spesifikasi']}" if it.get("spesifikasi") else ""
+            qty_txt = f"{it['qty']} {it.get('satuan', 'pcs')}"
+            price_txt = (
+                f" @ Rp {float(it['harga_satuan']):,.0f} = Rp {float(it['subtotal']):,.0f}"
+                if show_prices
+                else ""
+            )
+            ui.label(f"{idx}. {it['nama_item']}{spec_txt} — {qty_txt}{price_txt}").classes("text-xs text-slate-600")
+
+
 # --- 4A. MODUL INPUT PO MASUK / DATA PO (STAF 2 & OWNER) ---
 def tampil_modul_input_po(user: dict, refresh_fn):
     ui.label("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)").classes("text-xl font-bold")
@@ -696,9 +849,17 @@ def tampil_modul_input_po(user: dict, refresh_fn):
                 if selected:
                     no_sq.set_value(selected.no_penawaran)
                     klien.set_value(selected.nama_klien)
-                    jasa.set_value(selected.deskripsi_jasa)
-                    qty.set_value(selected.qty)
-                    harga.set_value(selected.harga_satuan)
+                    po_items_editor["set_items"](
+                        [
+                            {
+                                "nama_item": selected.deskripsi_jasa,
+                                "spesifikasi": "",
+                                "qty": selected.qty,
+                                "satuan": "pcs",
+                                "harga_satuan": selected.harga_satuan,
+                            }
+                        ]
+                    )
                     ui.notify(f"Data disalin dari Penawaran {selected.no_penawaran}", type="info")
 
             ui.select(
@@ -718,10 +879,19 @@ def tampil_modul_input_po(user: dict, refresh_fn):
                     on_change=lambda e: klien.set_value(e.value or ""),
                 ).classes("w-56").props("outlined dense clearable")
 
-        jasa = ui.input("Spesifikasi Jasa / Produk").classes("w-full mt-2").props("outlined dense")
+        preview_total_po = ui.label("Total PO: 1 item | Total Qty: 1 | Grand Total: Rp 0").classes(
+            "text-sm font-semibold text-blue-700 mt-1"
+        )
+
+        def update_po_preview():
+            t = po_items_editor["get_totals"]()
+            preview_total_po.set_text(
+                f"Total PO: {t['count']} item | Total Qty: {t['total_qty']} | Grand Total: Rp {t['subtotal']:,.0f}"
+            )
+
+        po_items_editor = _build_po_items_editor(on_change=update_po_preview, item_label="Nama Produk / Jasa")
+
         with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
-            qty = ui.number("Qty Order", value=1, min=1, format="%.0f").classes("w-32").props("outlined dense")
-            harga = ui.number("Harga Satuan (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
             dp = ui.number("DP Masuk (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
             est_hpp = ui.number("Estimasi HPP (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
             dl = ui.input("Deadline (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
@@ -753,9 +923,7 @@ def tampil_modul_input_po(user: dict, refresh_fn):
                     "no_po": no_po.value or "",
                     "no_penawaran_asal": no_sq.value or "",
                     "nama_klien": klien.value or "",
-                    "deskripsi_jasa": jasa.value or "",
-                    "qty_order": qty.value,
-                    "harga_satuan": harga.value,
+                    "items": po_items_editor["get_items"](),
                     "dp_masuk": dp.value if dp.value is not None else 0.0,
                     "estimasi_hpp": est_hpp.value if est_hpp.value is not None else 0.0,
                     "deadline": dl.value or "",
@@ -786,7 +954,9 @@ def tampil_modul_input_po(user: dict, refresh_fn):
         {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
         {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
         {"name": "deskripsi_jasa", "label": "Produk/Jasa", "field": "deskripsi_jasa", "align": "left"},
-        {"name": "qty_order", "label": "Order", "field": "qty_order", "align": "center"},
+        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
+        {"name": "jml_item", "label": "Item", "field": "jml_item", "align": "center"},
+        {"name": "qty_order", "label": "Total Qty", "field": "qty_order", "align": "center"},
         {"name": "open_qty", "label": "Sisa Kirim", "field": "open_qty", "align": "center"},
         {"name": "stage_ppic", "label": "Status PPIC", "field": "stage_ppic", "align": "center"},
         {"name": "status_bayar", "label": "Pembayaran", "field": "status_bayar", "align": "center"},
@@ -800,6 +970,8 @@ def tampil_modul_input_po(user: dict, refresh_fn):
             "deadline": o.deadline.strftime("%d-%m-%Y"),
             "nama_klien": o.nama_klien,
             "deskripsi_jasa": o.deskripsi_jasa,
+            "spesifikasi_produk": o.spesifikasi_produk or "-",
+            "jml_item": f"{len(services.get_job_order_items(o))} item",
             "qty_order": o.qty_order,
             "open_qty": o.open_qty,
             "stage_ppic": o.stage_ppic,
@@ -808,23 +980,144 @@ def tampil_modul_input_po(user: dict, refresh_fn):
         }
         for o in orders
     ]
-    search_po = ui.input("Cari No. PO / Klien...").classes("w-72 mb-2").props("outlined dense clearable")
+    search_po = ui.input("Cari No. PO / Klien / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
     tbl_po = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full mb-4")
     search_po.bind_value_to(tbl_po, "filter")
 
     if orders:
-        ui.label("Daftar Gambar Kerja PO Masuk").classes("font-bold mt-2 mb-2 text-sm text-gray-700")
+        ui.label("Kelola, Edit & Hapus PO Masuk").classes("font-bold mt-2 mb-2 text-base text-slate-800")
         for jo in orders:
-            gambar_fname = services.cari_gambar_kerja(jo)
-            if gambar_fname:
-                img_url = f"/uploads/{gambar_fname}"
-                with ui.row().classes("items-center gap-2 mb-1"):
-                    ui.label(f"{jo.no_po} - {jo.nama_klien}").classes("text-sm")
-                    ui.button(
-                        "Lihat Gambar Kerja",
-                        icon="image",
-                        on_click=lambda u=img_url, title=jo.no_po: _open_image_dialog(u, title),
-                    ).props("size=xs color=indigo")
+            jo_items = services.get_job_order_items(jo)
+            with ui.card().classes("w-full p-3 mb-2"):
+                with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                    with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
+                        ui.label(
+                            f"{jo.no_po} - {jo.nama_klien} ({len(jo_items)} item, Total Qty: {jo.qty_order}, Sisa Kirim: {jo.open_qty})"
+                        ).classes("font-semibold text-sm")
+                        ui.label(
+                            f"Nilai PO: Rp {jo.total_nilai_po:,.0f} | DP/Bayar: Rp {jo.dp_masuk:,.0f} ({jo.status_bayar}) | "
+                            f"Deadline: {jo.deadline.strftime('%d-%m-%Y')} | PPIC: {jo.stage_ppic}"
+                        ).classes("text-xs text-gray-500")
+                        _render_po_items_preview(jo_items, show_prices=True)
+
+                    with ui.row().classes("gap-2 items-center flex-wrap"):
+                        gambar_fname = services.cari_gambar_kerja(jo)
+                        if gambar_fname:
+                            img_url = f"/uploads/{gambar_fname}"
+                            ui.button(
+                                "Lihat Gambar",
+                                icon="image",
+                                on_click=lambda u=img_url, title=jo.no_po: _open_image_dialog(u, title),
+                            ).props("size=sm color=indigo")
+
+                        def buka_dialog_edit_po(item=jo):
+                            edit_upload: dict = {"name": "", "content": b""}
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
+                                ui.label(f"Edit PO Masuk — {item.no_po}").classes("text-lg font-bold mb-2")
+                                with ui.row().classes("w-full gap-2 flex-wrap"):
+                                    e_no_po = ui.input("No. PO", value=item.no_po).classes("w-48").props("outlined dense")
+                                    e_no_sq = ui.input("Ref. No Penawaran", value=item.no_penawaran_asal).classes("w-48").props("outlined dense")
+                                    e_klien = ui.input("Nama Klien", value=item.nama_klien).classes("w-60").props("outlined dense")
+                                    e_dl = ui.input("Deadline (YYYY-MM-DD)", value=str(item.deadline)).classes("w-44").props("outlined dense")
+
+                                e_preview = ui.label("").classes("text-sm font-semibold text-blue-700 mt-1")
+
+                                def _upd_e_prev():
+                                    t = e_editor["get_totals"]()
+                                    e_preview.set_text(
+                                        f"Total PO: {t['count']} item | Total Qty: {t['total_qty']} | Grand Total: Rp {t['subtotal']:,.0f}"
+                                    )
+
+                                e_editor = _build_po_items_editor(
+                                    initial_items=services.get_job_order_items(item),
+                                    on_change=_upd_e_prev,
+                                    item_label="Nama Produk / Jasa",
+                                )
+                                _upd_e_prev()
+
+                                with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                    e_dp = ui.number("DP / Sudah Dibayar (Rp)", value=item.dp_masuk, min=0).classes("w-52").props("outlined dense")
+                                    e_hpp = ui.number("Estimasi HPP (Rp)", value=item.estimasi_hpp, min=0).classes("w-52").props("outlined dense")
+
+                                e_up_lbl = ui.label("Ganti Gambar Kerja (opsional — biarkan kosong jika tidak diganti)").classes("text-xs text-gray-500 mt-1")
+
+                                async def _on_edit_upload(ev):
+                                    if hasattr(ev, "file"):
+                                        fname = ev.file.name
+                                        raw = await ev.file.read()
+                                    else:
+                                        fname = ev.name
+                                        raw = ev.content.read()
+                                    ext = Path(os.path.basename(fname or "")).suffix.lower()
+                                    if ext not in services.ALLOWED_IMAGE_EXTS or len(raw) > services.MAX_UPLOAD_BYTES or not services._is_valid_image_bytes(ext, raw):
+                                        ui.notify("File gambar tidak valid (JPG/PNG, maks 10MB).", type="negative")
+                                        return
+                                    edit_upload["name"] = fname
+                                    edit_upload["content"] = raw
+                                    e_up_lbl.set_text(f"Gambar baru siap disimpan: {fname}")
+
+                                ui.upload(
+                                    label="Upload Gambar Kerja Baru (Opsional)",
+                                    on_upload=_on_edit_upload,
+                                    auto_upload=True,
+                                    max_file_size=services.MAX_UPLOAD_BYTES,
+                                ).props('accept=".jpg,.jpeg,.png" flat bordered').classes("mt-1 max-w-md")
+
+                                def simpan_edit_po():
+                                    payload = {
+                                        "no_po": e_no_po.value or "",
+                                        "no_penawaran_asal": e_no_sq.value or "",
+                                        "nama_klien": e_klien.value or "",
+                                        "deadline": e_dl.value or "",
+                                        "items": e_editor["get_items"](),
+                                        "dp_masuk": e_dp.value if e_dp.value is not None else 0.0,
+                                        "estimasi_hpp": e_hpp.value if e_hpp.value is not None else 0.0,
+                                    }
+                                    if edit_upload["content"]:
+                                        img_name, img_msg = services.simpan_gambar_kerja(
+                                            e_no_po.value or item.no_po,
+                                            edit_upload["name"],
+                                            edit_upload["content"],
+                                        )
+                                        if not img_name:
+                                            ui.notify(img_msg, type="negative")
+                                            return
+                                        payload["gambar_kerja"] = img_name
+
+                                    updated, msg = services.edit_job_order(user, item.id, payload)
+                                    ui.notify(msg, type="positive" if updated else "negative")
+                                    if updated:
+                                        dlg.close()
+                                        refresh_fn("input_po_masuk")
+
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+                                    ui.button("Simpan Perubahan", icon="save", color="primary", on_click=simpan_edit_po)
+                            dlg.open()
+
+                        ui.button("Edit PO", icon="edit", color="amber", on_click=buka_dialog_edit_po).props("size=sm")
+
+                        def buka_hapus_po(item=jo):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                                ui.label("Konfirmasi Hapus PO Masuk").classes("text-lg font-bold text-rose-700")
+                                ui.label(
+                                    f"Anda yakin ingin menghapus PO '{item.no_po}' ({item.nama_klien}) secara permanen? "
+                                    "Gambar kerja terkait juga akan dihapus."
+                                ).classes("text-sm mt-2")
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+
+                                    def do_del():
+                                        ok, msg = services.hapus_job_order(user, item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        dlg.close()
+                                        if ok:
+                                            refresh_fn("input_po_masuk")
+
+                                    ui.button("Hapus Permanen", color="red", on_click=do_del)
+                            dlg.open()
+
+                        ui.button("Hapus PO", icon="delete", color="red", on_click=buka_hapus_po).props("size=sm outline")
 
 
 # --- 4B. MODUL SURAT JALAN & INVOICE (STAF 1 & OWNER) ---
@@ -841,6 +1134,7 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
         {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
         {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
         {"name": "deskripsi_jasa", "label": "Produk/Jasa", "field": "deskripsi_jasa", "align": "left"},
+        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
         {"name": "qty_order", "label": "Order", "field": "qty_order", "align": "center"},
         {"name": "open_qty", "label": "Sisa Kirim", "field": "open_qty", "align": "center"},
         {"name": "stage_ppic", "label": "Status PPIC", "field": "stage_ppic", "align": "center"},
@@ -853,6 +1147,7 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
             "no_po": o.no_po,
             "nama_klien": o.nama_klien,
             "deskripsi_jasa": o.deskripsi_jasa,
+            "spesifikasi_produk": o.spesifikasi_produk or "-",
             "qty_order": o.qty_order,
             "open_qty": o.open_qty,
             "stage_ppic": o.stage_ppic,
@@ -862,7 +1157,7 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
         for o in orders
     ]
 
-    search_po = ui.input("Cari No. PO / Klien...").classes("w-72 mb-2").props("outlined dense clearable")
+    search_po = ui.input("Cari No. PO / Klien / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
     tbl_po = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full mb-4")
     search_po.bind_value_to(tbl_po, "filter")
 
@@ -871,15 +1166,17 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
         ui.label("Belum ada data PO Masuk. Silakan tunggu Staf 2 / Owner menginput PO Masuk.").classes("text-sm text-gray-500")
     for jo in orders:
         sisa_bayar = max(0.0, round(jo.total_nilai_po - jo.dp_masuk, 2))
+        jo_items = services.get_job_order_items(jo)
         with ui.card().classes("w-full p-3 mb-2"):
-            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-                with ui.column().classes("gap-0"):
+            with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
                     ui.label(
-                        f"{jo.no_po} - {jo.nama_klien} (Sisa Kirim: {jo.open_qty}/{jo.qty_order})"
+                        f"{jo.no_po} - {jo.nama_klien} ({len(jo_items)} item, Sisa Kirim: {jo.open_qty}/{jo.qty_order})"
                     ).classes("font-semibold text-sm")
                     ui.label(
                         f"Status Bayar: {jo.status_bayar} | Terbayar: Rp {jo.dp_masuk:,.0f} | Sisa Tagihan: Rp {sisa_bayar:,.0f}"
                     ).classes("text-xs text-gray-500")
+                    _render_po_items_preview(jo_items, show_prices=True)
 
                 with ui.row().classes("gap-2 items-center flex-wrap"):
                     gambar_fname = services.cari_gambar_kerja(jo)
@@ -959,28 +1256,31 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
             else:
                 ref_po_c = ui.input("Ref. PO Customer (Opsional)").classes("w-52").props("outlined dense")
 
-        desk_brg = ui.input("Deskripsi Barang / Material / Jasa").classes("w-full mt-2").props("outlined dense")
-        with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
-            qty_s = ui.number("Qty", value=1, min=1, format="%.0f").classes("w-28").props("outlined dense")
-            sat_s = ui.input("Satuan", value="pcs").classes("w-28").props("outlined dense")
-            harga_s = ui.number("Harga Satuan (Rp)", value=0, min=0).classes("w-44").props("outlined dense")
-            ppn_s = ui.number("PPN (%)", value=0.0, min=0, max=100).classes("w-28").props("outlined dense")
-            bayar_s = ui.number("DP / Bayar Awal (Rp)", value=0, min=0).classes("w-44").props("outlined dense")
-            jt_s = ui.input("Jatuh Tempo (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
-
-        preview_sup = ui.label("Estimasi Total PO Supplier: Rp 0").classes("text-sm font-semibold text-blue-700 mt-2")
+        preview_sup = ui.label("Subtotal: Rp 0 | +PPN: Rp 0 => Total PO Supplier: Rp 0").classes(
+            "text-sm font-semibold text-blue-700 mt-1"
+        )
 
         def update_preview_sup():
             try:
-                c = services.hitung_po_supplier(int(qty_s.value or 0), float(harga_s.value or 0), float(ppn_s.value or 0))
+                t = sup_items_editor["get_totals"]()
+                sub = t["subtotal"]
+                ppn_p = float(ppn_s.value or 0.0)
+                ppn_v = round(sub * (ppn_p / 100.0), 2)
+                tot_v = round(sub + ppn_v, 2)
                 preview_sup.set_text(
-                    f"Subtotal: Rp {c['subtotal']:,.0f} | +PPN: Rp {c['ppn']:,.0f} => Total PO Supplier: Rp {c['total_nilai']:,.0f}"
+                    f"{t['count']} item (Qty {t['total_qty']}) | Subtotal: Rp {sub:,.0f} | +PPN: Rp {ppn_v:,.0f} => Total PO Supplier: Rp {tot_v:,.0f}"
                 )
             except (TypeError, ValueError):
                 preview_sup.set_text("Estimasi Total PO Supplier: -")
 
-        for ctrl in (qty_s, harga_s, ppn_s):
-            ctrl.on_value_change(lambda _: update_preview_sup())
+        sup_items_editor = _build_po_items_editor(on_change=update_preview_sup, item_label="Nama Barang / Material / Jasa")
+
+        with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+            ppn_s = ui.number("PPN (%)", value=0.0, min=0, max=100).classes("w-28").props("outlined dense")
+            bayar_s = ui.number("DP / Bayar Awal (Rp)", value=0, min=0).classes("w-44").props("outlined dense")
+            jt_s = ui.input("Jatuh Tempo (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
+
+        ppn_s.on_value_change(lambda _: update_preview_sup())
 
         def simpan_po_sup():
             po_sup, msg = services.buat_po_supplier(
@@ -990,10 +1290,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                     "nama_supplier": nama_sup.value or "",
                     "kontak_supplier": kontak_sup.value or "",
                     "referensi_po_customer": ref_po_c.value or "",
-                    "deskripsi_barang": desk_brg.value or "",
-                    "qty": qty_s.value,
-                    "satuan": sat_s.value or "pcs",
-                    "harga_satuan": harga_s.value,
+                    "items": sup_items_editor["get_items"](),
                     "ppn_persen": ppn_s.value if ppn_s.value is not None else 0.0,
                     "dibayar": bayar_s.value if bayar_s.value is not None else 0.0,
                     "jatuh_tempo": jt_s.value or "",
@@ -1009,7 +1306,9 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
         {"name": "no_po_supplier", "label": "No. PO Supplier", "field": "no_po_supplier", "sortable": True, "align": "left"},
         {"name": "nama_supplier", "label": "Supplier", "field": "nama_supplier", "sortable": True, "align": "left"},
         {"name": "deskripsi_barang", "label": "Barang / Material", "field": "deskripsi_barang", "align": "left"},
-        {"name": "qty", "label": "Qty", "field": "qty", "align": "center"},
+        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
+        {"name": "jml_item", "label": "Item", "field": "jml_item", "align": "center"},
+        {"name": "qty", "label": "Total Qty", "field": "qty", "align": "center"},
         {"name": "jatuh_tempo", "label": "Jatuh Tempo", "field": "jatuh_tempo", "sortable": True, "align": "center"},
         {"name": "total_nilai", "label": "Total PO", "field": "total_nilai", "align": "right"},
         {"name": "sisa", "label": "Sisa Tagihan", "field": "sisa", "align": "right"},
@@ -1022,6 +1321,8 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
             "no_po_supplier": s.no_po_supplier,
             "nama_supplier": s.nama_supplier,
             "deskripsi_barang": s.deskripsi_barang,
+            "spesifikasi_produk": s.spesifikasi_produk or "-",
+            "jml_item": f"{len(services.get_po_supplier_items(s))} item",
             "qty": f"{s.qty} {s.satuan}",
             "jatuh_tempo": s.jatuh_tempo.strftime("%d-%m-%Y"),
             "total_nilai": f"Rp {s.total_nilai:,.0f}",
@@ -1031,22 +1332,26 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
         }
         for s in sup_orders
     ]
-    search_sup = ui.input("Cari PO Supplier / Nama Supplier...").classes("w-80 mb-2").props("outlined dense clearable")
+    search_sup = ui.input("Cari PO Supplier / Nama Supplier / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
     tbl_sup = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full mb-4")
     search_sup.bind_value_to(tbl_sup, "filter")
 
     if sup_orders:
-        ui.label("Aksi PO Supplier (Cetak PDF, Pembayaran & Status Penerimaan)").classes("font-bold mt-2 mb-2")
+        ui.label("Aksi PO Supplier (Cetak PDF, Edit, Hapus, Pembayaran & Status Penerimaan)").classes("font-bold mt-2 mb-2")
         for s in sup_orders:
             sisa_s = max(0.0, round(s.total_nilai - s.dibayar, 2))
+            s_items = services.get_po_supplier_items(s)
             with ui.card().classes("w-full p-3 mb-2"):
-                with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-                    with ui.column().classes("gap-0"):
-                        ui.label(f"{s.no_po_supplier} - {s.nama_supplier} ({s.qty} {s.satuan})").classes("font-semibold text-sm")
+                with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                    with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
                         ui.label(
-                            f"Total: Rp {s.total_nilai:,.0f} | Dibayar: Rp {s.dibayar:,.0f} | Sisa: Rp {sisa_s:,.0f} | "
+                            f"{s.no_po_supplier} - {s.nama_supplier} ({len(s_items)} item, Total Qty: {s.qty} {s.satuan})"
+                        ).classes("font-semibold text-sm")
+                        ui.label(
+                            f"Total: Rp {s.total_nilai:,.0f} (PPN {s.ppn_persen:g}%) | Dibayar: Rp {s.dibayar:,.0f} | Sisa: Rp {sisa_s:,.0f} | "
                             f"Jatuh Tempo: {s.jatuh_tempo.strftime('%d-%m-%Y')}"
                         ).classes("text-xs text-gray-500")
+                        _render_po_items_preview(s_items, show_prices=True)
 
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         def cetak_po_sup_pdf(item=s):
@@ -1054,6 +1359,72 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                             ui.download(pdf_bytes, _download_filename("PO_SUP", item.no_po_supplier))
 
                         ui.button("Cetak PDF PO", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm color=primary")
+
+                        def buka_edit_sup(item=s):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
+                                ui.label(f"Edit PO Supplier — {item.no_po_supplier}").classes("text-lg font-bold mb-2")
+                                with ui.row().classes("w-full gap-2 flex-wrap"):
+                                    es_no = ui.input("No. PO Supplier", value=item.no_po_supplier).classes("w-52").props("outlined dense")
+                                    es_sup = ui.input("Nama Supplier", value=item.nama_supplier).classes("w-60").props("outlined dense")
+                                    es_kontak = ui.input("Kontak / Alamat Supplier", value=item.kontak_supplier).classes("w-60").props("outlined dense")
+                                    es_ref = ui.input("Ref. PO Customer", value=item.referensi_po_customer).classes("w-48").props("outlined dense")
+
+                                es_prev = ui.label("").classes("text-sm font-semibold text-blue-700 mt-1")
+
+                                def _upd_es_prev():
+                                    t = es_editor["get_totals"]()
+                                    sub = t["subtotal"]
+                                    ppn_v = round(sub * (float(es_ppn.value or 0.0) / 100.0), 2)
+                                    es_prev.set_text(
+                                        f"{t['count']} item (Qty {t['total_qty']}) | Subtotal: Rp {sub:,.0f} | +PPN: Rp {ppn_v:,.0f} => Total: Rp {sub + ppn_v:,.0f}"
+                                    )
+
+                                es_editor = _build_po_items_editor(
+                                    initial_items=services.get_po_supplier_items(item),
+                                    on_change=_upd_es_prev,
+                                    item_label="Nama Barang / Material / Jasa",
+                                )
+
+                                with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                    es_ppn = ui.number("PPN (%)", value=item.ppn_persen, min=0, max=100).classes("w-28").props("outlined dense")
+                                    es_bayar = ui.number("Sudah Dibayar (Rp)", value=item.dibayar, min=0).classes("w-48").props("outlined dense")
+                                    es_jt = ui.input("Jatuh Tempo (YYYY-MM-DD)", value=str(item.jatuh_tempo)).classes("w-44").props("outlined dense")
+                                    es_brg = ui.select(
+                                        list(VALID_SUPPLIER_DELIVERY_STATUS),
+                                        value=item.status_barang if item.status_barang in VALID_SUPPLIER_DELIVERY_STATUS else VALID_SUPPLIER_DELIVERY_STATUS[0],
+                                        label="Status Barang",
+                                    ).classes("w-44").props("outlined dense")
+
+                                es_ppn.on_value_change(lambda _: _upd_es_prev())
+                                _upd_es_prev()
+
+                                def simpan_edit_sup():
+                                    upd, msg = services.edit_po_supplier(
+                                        user,
+                                        item.id,
+                                        {
+                                            "no_po_supplier": es_no.value or "",
+                                            "nama_supplier": es_sup.value or "",
+                                            "kontak_supplier": es_kontak.value or "",
+                                            "referensi_po_customer": es_ref.value or "",
+                                            "items": es_editor["get_items"](),
+                                            "ppn_persen": es_ppn.value if es_ppn.value is not None else 0.0,
+                                            "dibayar": es_bayar.value if es_bayar.value is not None else 0.0,
+                                            "jatuh_tempo": es_jt.value or "",
+                                            "status_barang": es_brg.value or item.status_barang,
+                                        },
+                                    )
+                                    ui.notify(msg, type="positive" if upd else "negative")
+                                    if upd:
+                                        dlg.close()
+                                        refresh_fn("po_supplier")
+
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+                                    ui.button("Simpan Perubahan", icon="save", color="primary", on_click=simpan_edit_sup)
+                            dlg.open()
+
+                        ui.button("Edit PO", icon="edit", color="amber", on_click=buka_edit_sup).props("size=sm")
 
                         if sisa_s > 0:
                             def buka_bayar_sup(item=s, sisa_val=sisa_s):
@@ -1088,26 +1459,28 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                             if upd:
                                 refresh_fn("po_supplier")
 
-                        ui.button("Update", icon="check", on_click=simpan_st_brg).props("size=sm color=amber")
+                        ui.button("Update", icon="check", on_click=simpan_st_brg).props("size=sm color=indigo")
 
-                        if user.get("role") == "owner":
-                            def confirm_del_sup(item=s):
-                                with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
-                                    ui.label(f"Hapus PO Supplier '{item.no_po_supplier}'?").classes("font-bold text-rose-700")
-                                    with ui.row().classes("w-full justify-end gap-2 mt-4"):
-                                        ui.button("Batal", on_click=dlg.close).props("flat")
+                        def confirm_del_sup(item=s):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                                ui.label("Konfirmasi Hapus PO Supplier").classes("text-lg font-bold text-rose-700")
+                                ui.label(
+                                    f"Anda yakin ingin menghapus PO Supplier '{item.no_po_supplier}' ({item.nama_supplier}) secara permanen?"
+                                ).classes("text-sm mt-2")
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
 
-                                        def do_del_sup():
-                                            ok, msg = services.hapus_po_supplier(user, item.id)
-                                            ui.notify(msg, type="positive" if ok else "negative")
-                                            dlg.close()
-                                            if ok:
-                                                refresh_fn("po_supplier")
+                                    def do_del_sup():
+                                        ok, msg = services.hapus_po_supplier(user, item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        dlg.close()
+                                        if ok:
+                                            refresh_fn("po_supplier")
 
-                                        ui.button("Hapus", color="red", on_click=do_del_sup)
-                                dlg.open()
+                                    ui.button("Hapus Permanen", color="red", on_click=do_del_sup)
+                            dlg.open()
 
-                            ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_sup).props("size=xs flat")
+                        ui.button("Hapus PO", icon="delete", color="red", on_click=confirm_del_sup).props("size=sm outline")
 
 
 # --- 4D. MODUL REKAP PIUTANG SUPPLIER & CUSTOMER (STAF 1 & OWNER) ---
@@ -1674,6 +2047,7 @@ def tampil_modul_ppic(user: dict, refresh_fn):
         {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
         {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
         {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
+        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
         {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
         {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
         {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
@@ -1684,6 +2058,7 @@ def tampil_modul_ppic(user: dict, refresh_fn):
             "no_po": s.no_po,
             "nama_klien": s.nama_klien,
             "deskripsi_jasa": s.deskripsi_jasa,
+            "spesifikasi_produk": s.spesifikasi_produk or "-",
             "sisa": f"{s.open_qty} / {s.qty_order}",
             "deadline": s.deadline.strftime("%d-%m-%Y"),
             "stage_ppic": s.stage_ppic,
@@ -1692,7 +2067,7 @@ def tampil_modul_ppic(user: dict, refresh_fn):
         for s in schedules
     ]
 
-    search_ppic = ui.input("Cari No. PO / Item...").classes("w-72 mb-2").props("outlined dense clearable")
+    search_ppic = ui.input("Cari No. PO / Item / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
     tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
     search_ppic.bind_value_to(tbl_ppic, "filter")
 
@@ -1700,14 +2075,16 @@ def tampil_modul_ppic(user: dict, refresh_fn):
     for s in schedules:
         is_overdue = s.deadline < today
         border_cls = "border-rose-600" if is_overdue else "border-amber-500"
+        s_items = services.get_job_order_items(s)
         with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
-            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-                with ui.column().classes("gap-0"):
+            with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
                     ui.label(
                         f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
                     ).classes("font-semibold text-sm")
                     dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
                     ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
+                    _render_po_items_preview(s_items, show_prices=False)
 
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     gambar_fname = services.cari_gambar_kerja(s)
