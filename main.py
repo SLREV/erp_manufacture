@@ -1250,24 +1250,50 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             max=jo.open_qty,
                             format="%.0f",
                         ).classes("w-24").props("outlined dense")
+                        nopol_in = ui.input("No. Pol (opsional)").classes("w-32").props("outlined dense")
 
-                        def cetak_sj(item=jo, q_in=qty_kirim_in):
+                        def cetak_sj_form(item=jo, q_in=qty_kirim_in, np_in=nopol_in):
                             updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
                             if updated_jo:
-                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
-                                ui.download(pdf_bytes, _download_filename("SJ", updated_jo.no_po))
+                                pdf_bytes = pdf_gen.generate_surat_jalan_preprinted_pdf(
+                                    updated_jo,
+                                    int(q_in.value),
+                                    no_pol=np_in.value or "",
+                                )
+                                ui.download(pdf_bytes, _download_filename("SJ_FORM", updated_jo.no_po))
                                 ui.notify(msg, type="positive")
                                 refresh_fn("surat_jalan_invoice")
                             else:
                                 ui.notify(msg, type="negative")
 
-                        ui.button("Surat Jalan", icon="local_shipping", on_click=cetak_sj).props("size=sm color=amber")
+                        def cetak_sj_kop(item=jo, q_in=qty_kirim_in):
+                            updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
+                            if updated_jo:
+                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
+                                ui.download(pdf_bytes, _download_filename("SJ_KOP", updated_jo.no_po))
+                                ui.notify(msg, type="positive")
+                                refresh_fn("surat_jalan_invoice")
+                            else:
+                                ui.notify(msg, type="negative")
 
-                    def cetak_inv(item=jo):
+                        ui.button("Surat Jalan (Form Jadi)", icon="print", on_click=cetak_sj_form).props("size=sm color=amber")
+                        ui.button("SJ Kop", icon="picture_as_pdf", on_click=cetak_sj_kop).props("size=sm flat color=amber")
+
+                    ppn_inv_cb = ui.checkbox("PPN 11%", value=False).props("dense")
+
+                    def cetak_inv_form(item=jo, cb=ppn_inv_cb):
+                        pdf_bytes = pdf_gen.generate_invoice_preprinted_pdf(
+                            item,
+                            ppn_persen=11.0 if cb.value else 0.0,
+                        )
+                        ui.download(pdf_bytes, _download_filename("INV_FORM", item.no_po))
+
+                    def cetak_inv_kop(item=jo):
                         pdf_bytes = pdf_gen.generate_dokumen_pdf(item, "INVOICE")
-                        ui.download(pdf_bytes, _download_filename("INV", item.no_po))
+                        ui.download(pdf_bytes, _download_filename("INV_KOP", item.no_po))
 
-                    ui.button("Invoice", icon="receipt", on_click=cetak_inv).props("size=sm color=green")
+                    ui.button("Invoice (Form Jadi)", icon="print", on_click=cetak_inv_form).props("size=sm color=green")
+                    ui.button("Inv Kop", icon="picture_as_pdf", on_click=cetak_inv_kop).props("size=sm flat color=green")
 
 
 # --- 4C. MODUL PO SUPPLIER (STAF 1 & OWNER) ---
@@ -1387,11 +1413,16 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                         _render_po_items_preview(s_items, show_prices=True)
 
                     with ui.row().classes("items-center gap-2 flex-wrap"):
+                        def cetak_po_sup_form(item=s):
+                            pdf_bytes = pdf_gen.generate_po_supplier_preprinted_pdf(item)
+                            ui.download(pdf_bytes, _download_filename("PO_SUP_FORM", item.no_po_supplier))
+
                         def cetak_po_sup_pdf(item=s):
                             pdf_bytes = pdf_gen.generate_po_supplier_pdf(item)
-                            ui.download(pdf_bytes, _download_filename("PO_SUP", item.no_po_supplier))
+                            ui.download(pdf_bytes, _download_filename("PO_SUP_KOP", item.no_po_supplier))
 
-                        ui.button("Cetak PDF PO", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm color=primary")
+                        ui.button("Cetak Form Jadi", icon="print", on_click=cetak_po_sup_form).props("size=sm color=primary")
+                        ui.button("PDF Kop", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm flat color=primary")
 
                         def buka_edit_sup(item=s):
                             with ui.dialog() as dlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
@@ -1619,10 +1650,17 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Bayar", icon="payments", color="teal", on_click=bayar_cepat_sup).props("size=xs")
                         ui.button(
-                            "PDF PO",
+                            "Form Jadi",
+                            icon="print",
+                            on_click=lambda it=d["obj"]: ui.download(
+                                pdf_gen.generate_po_supplier_preprinted_pdf(it), _download_filename("PO_SUP_FORM", it.no_po_supplier)
+                            ),
+                        ).props("size=xs color=primary")
+                        ui.button(
+                            "PDF Kop",
                             icon="picture_as_pdf",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_po_supplier_pdf(it), _download_filename("PO_SUP", it.no_po_supplier)
+                                pdf_gen.generate_po_supplier_pdf(it), _download_filename("PO_SUP_KOP", it.no_po_supplier)
                             ),
                         ).props("size=xs flat color=primary")
 
@@ -1714,10 +1752,17 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Catat Bayar", icon="payments", color="teal", on_click=bayar_cepat_cust).props("size=xs")
                         ui.button(
-                            "Cetak Invoice",
+                            "Inv Form Jadi",
+                            icon="print",
+                            on_click=lambda it=d["obj"]: ui.download(
+                                pdf_gen.generate_invoice_preprinted_pdf(it), _download_filename("INV_FORM", it.no_po)
+                            ),
+                        ).props("size=xs color=green")
+                        ui.button(
+                            "Inv Kop",
                             icon="receipt",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_dokumen_pdf(it, "INVOICE"), _download_filename("INV", it.no_po)
+                                pdf_gen.generate_dokumen_pdf(it, "INVOICE"), _download_filename("INV_KOP", it.no_po)
                             ),
                         ).props("size=xs flat color=green")
 
@@ -2259,6 +2304,20 @@ def tampil_modul_owner(user: dict, refresh_fn):
                     value=company.rekening_bank,
                 ).classes("w-full").props("outlined dense")
 
+                ui.separator().classes("my-2")
+                ui.label("Kalibrasi Geser Posisi Cetak Form Jadi (mm) — Opsional").classes("text-xs font-bold text-slate-700")
+                ui.label(
+                    "Default sudah dikalibrasi pas di tengah A4 (Invoice otomatis +24.5 mm). "
+                    "Saat cetak dari browser/PDF, pilih Skala: 100% (Actual Size). Geser angka di bawah jika printer sedikit miring/meleset."
+                ).classes("text-[11px] text-gray-500")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    off_po_x = ui.number("PO Supplier X (mm)", value=company.offset_po_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_po_y = ui.number("PO Supplier Y (mm)", value=company.offset_po_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_sj_x = ui.number("Surat Jalan X (mm)", value=company.offset_sj_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_sj_y = ui.number("Surat Jalan Y (mm)", value=company.offset_sj_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_inv_x = ui.number("Invoice X (mm)", value=company.offset_inv_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_inv_y = ui.number("Invoice Y (mm)", value=company.offset_inv_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+
                 def simpan_profil():
                     updated, msg = services.update_company_profile(
                         user,
@@ -2269,13 +2328,19 @@ def tampil_modul_owner(user: dict, refresh_fn):
                             "email": comp_email.value or "",
                             "npwp": comp_npwp.value or "",
                             "rekening_bank": comp_bank.value or "",
+                            "offset_po_x": off_po_x.value if off_po_x.value is not None else 0.0,
+                            "offset_po_y": off_po_y.value if off_po_y.value is not None else 0.0,
+                            "offset_sj_x": off_sj_x.value if off_sj_x.value is not None else 0.0,
+                            "offset_sj_y": off_sj_y.value if off_sj_y.value is not None else 0.0,
+                            "offset_inv_x": off_inv_x.value if off_inv_x.value is not None else 0.0,
+                            "offset_inv_y": off_inv_y.value if off_inv_y.value is not None else 0.0,
                         },
                     )
                     ui.notify(msg, type="positive" if updated else "negative")
                     if updated:
                         refresh_fn("owner_report")
 
-                ui.button("Simpan Profil Perusahaan", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
+                ui.button("Simpan Profil & Kalibrasi", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
 
     # Manajemen Pengguna
     with ui.expansion("Manajemen Pengguna (Tambah Staf)", icon="group_add").classes("w-full bg-white shadow mt-6"):

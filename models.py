@@ -185,6 +185,13 @@ class CompanyProfile(SQLModel, table=True):
     npwp: str = ""
     rekening_bank: str = ""
     logo_filename: str = ""  # Jika kosong, otomatis memakai assets/logo_manna.png
+    # Kalibrasi geser posisi cetak form jadi (mm) jika printer kantor bergeser beberapa mm
+    offset_po_x: float = 0.0
+    offset_po_y: float = 0.0
+    offset_sj_x: float = 0.0
+    offset_sj_y: float = 0.0
+    offset_inv_x: float = 0.0
+    offset_inv_y: float = 0.0
 
 
 # --- 3. Master Business Partner (Klien) ---
@@ -310,6 +317,14 @@ def resolve_company_logo_path(profile: Optional[CompanyProfile] = None) -> Optio
 def _migrate_schema(target_engine) -> None:
     """Migrasi ringan dan aman untuk database lama agar kolom baru otomatis ditambahkan."""
     migrations = {
+        "companyprofile": [
+            ("offset_po_x", "REAL DEFAULT 0.0"),
+            ("offset_po_y", "REAL DEFAULT 0.0"),
+            ("offset_sj_x", "REAL DEFAULT 0.0"),
+            ("offset_sj_y", "REAL DEFAULT 0.0"),
+            ("offset_inv_x", "REAL DEFAULT 0.0"),
+            ("offset_inv_y", "REAL DEFAULT 0.0"),
+        ],
         "joborder": [
             ("gambar_kerja", "VARCHAR DEFAULT ''"),
             ("spesifikasi_produk", "TEXT DEFAULT ''"),

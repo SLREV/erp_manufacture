@@ -214,10 +214,37 @@ def update_company_profile(user: dict, data: dict) -> tuple[Optional[CompanyProf
         profile.npwp = str(data.get("npwp", "")).strip()
         profile.rekening_bank = str(data.get("rekening_bank", "")).strip()
 
+        for field_name in (
+            "offset_po_x",
+            "offset_po_y",
+            "offset_sj_x",
+            "offset_sj_y",
+            "offset_inv_x",
+            "offset_inv_y",
+        ):
+            if field_name in data and data[field_name] is not None:
+                try:
+                    val = round(float(data[field_name]), 2)
+                except (TypeError, ValueError):
+                    return None, f"Nilai kalibrasi {field_name} harus berupa angka (mm)."
+                if not (-50.0 <= val <= 50.0):
+                    return None, f"Nilai kalibrasi {field_name} harus antara -50 mm hingga +50 mm."
+                setattr(profile, field_name, val)
+
         catat_log(session, user, f"OWNER memperbarui Profil Perusahaan ({profile.nama_perusahaan})")
         session.commit()
         session.refresh(profile)
-        return profile, "Profil Perusahaan berhasil disimpan."
+        return profile, "Profil Perusahaan & Kalibrasi Cetak berhasil disimpan."
+
+
+def cari_alamat_klien(nama_klien: str) -> str:
+    """Ambil alamat klien dari Master Business Partner bila terdaftar."""
+    clean = (nama_klien or "").strip()
+    if not clean:
+        return ""
+    with Session(models.engine) as session:
+        cust = session.exec(select(Customer).where(Customer.nama_perusahaan == clean)).first()
+        return (cust.alamat or "").strip() if cust else ""
 
 
 def simpan_logo_perusahaan(

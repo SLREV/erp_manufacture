@@ -929,3 +929,78 @@ def test_multi_item_po_edit_delete_and_pdf(erp_env):
 
     # Owner can also delete PO Supplier
     assert services.hapus_po_supplier(owner, po_sup_ed.id)[0] is True
+
+
+# --- 11. CETAK FORM JADI (PRE-PRINTED A4 CENTERED) & TERBILANG ---
+def test_preprinted_forms_terbilang_and_calibration(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+
+    # Terbilang Indonesia accuracy
+    assert pdf_gen.terbilang_rupiah(0) == "Nol Rupiah"
+    assert pdf_gen.terbilang_rupiah(150_000) == "Seratus Lima Puluh Ribu Rupiah"
+    assert pdf_gen.terbilang_rupiah(7_936_500) == "Tujuh Juta Sembilan Ratus Tiga Puluh Enam Ribu Lima Ratus Rupiah"
+
+    # Save customer address & calibration offsets
+    services.buat_customer(owner, {"kode_klien": "CL-PRE", "nama_perusahaan": "PT Preprint", "alamat": "Kawasan Industri Bekasi Blok A1"})
+    prof, msg_p = services.update_company_profile(
+        owner,
+        {
+            "nama_perusahaan": models.DEFAULT_COMPANY_NAME,
+            "alamat": models.DEFAULT_COMPANY_ADDRESS,
+            "rekening_bank": "BCA 123-456-7890",
+            "offset_po_x": 1.5,
+            "offset_po_y": -1.0,
+            "offset_sj_x": 0.5,
+            "offset_sj_y": 0.0,
+            "offset_inv_x": -1.0,
+            "offset_inv_y": 2.0,
+        },
+    )
+    assert prof is not None, msg_p
+    assert prof.offset_inv_x == -1.0 and prof.offset_inv_y == 2.0
+
+    # Out-of-range calibration offset rejected
+    bad_prof, _ = services.update_company_profile(
+        owner,
+        {"nama_perusahaan": models.DEFAULT_COMPANY_NAME, "alamat": models.DEFAULT_COMPANY_ADDRESS, "offset_inv_x": 99.0},
+    )
+    assert bad_prof is None
+
+    jo, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-PRE-01",
+            "nama_klien": "PT Preprint",
+            "deadline": str(date.today() + timedelta(days=5)),
+            "dp_masuk": 1_000_000,
+            "items": [
+                {"nama_item": "Shaft CNC", "spesifikasi": "SUS304 Dia.32mm", "qty": 4, "satuan": "pcs", "harga_satuan": 500_000},
+                {"nama_item": "Flange", "spesifikasi": "SS400 t=12mm", "qty": 6, "satuan": "pcs", "harga_satuan": 200_000},
+            ],
+        },
+    )
+    po_sup, _ = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-PRE-01",
+            "nama_supplier": "CV Baja Preprint",
+            "kontak_supplier": "Cikarang 021-89001122",
+            "referensi_po_customer": "PO-PRE-01",
+            "jatuh_tempo": str(date.today() + timedelta(days=10)),
+            "ppn_persen": 11.0,
+            "items": [
+                {"nama_item": "AS SUS304", "spesifikasi": "Dia.35mm x 6m", "qty": 2, "satuan": "btg", "harga_satuan": 1_000_000},
+            ],
+        },
+    )
+
+    po_form_pdf = pdf_gen.generate_po_supplier_preprinted_pdf(po_sup, company=prof)
+    sj_form_pdf = pdf_gen.generate_surat_jalan_preprinted_pdf(jo, qty_kirim=4, no_pol="B 1234 XYZ", company=prof)
+    inv_form_pdf = pdf_gen.generate_invoice_preprinted_pdf(jo, ppn_persen=11.0, company=prof)
+
+    for pdf_b in (po_form_pdf, sj_form_pdf, inv_form_pdf):
+        assert pdf_b.startswith(b"%PDF-")
+        # Text-only pre-printed overlay PDFs stay ultra-lightweight (< 10 KB, no embedded logo raster!)
+        assert 500 < len(pdf_b) < 10_000

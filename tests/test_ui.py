@@ -131,6 +131,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("PO Supplier").click()
             await user.should_see("Modul Purchase Order (PO) ke Supplier (Staf 1)")
             await user.should_see("+ Tambah Item")
+            await user.should_see("Cetak Form Jadi")
             await user.should_see("Edit PO")
             await user.should_see("Hapus PO")
             await user.should_see("PO-SUP-UI-1")
@@ -140,6 +141,8 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Surat Jalan & Invoice").click()
             await user.should_see("Modul Surat Jalan, Invoice & Pembayaran Customer (Staf 1)")
+            await user.should_see("Surat Jalan (Form Jadi)")
+            await user.should_see("Invoice (Form Jadi)")
             await user.should_see("PO-UI-1")
 
             user.find("Schedule PPIC & Gambar").click()

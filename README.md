@@ -45,6 +45,9 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 - **Rekap Piutang Supplier & Customer (Staf 1 & Owner)**:
   - **Tab Rekap Piutang Supplier** (berdasarkan PO Supplier): ringkasan per supplier, deteksi jatuh tempo, rincian tagihan, bayar cepat & cetak PDF PO.
   - **Tab Rekap Piutang Customer** (berdasarkan PO Masuk & Invoice): ringkasan piutang per customer, deteksi overdue, rincian tagihan, catat pelunasan & cetak Invoice PDF.
+- **Cetak Form Jadi (Pre-Printed PT MANNA) & PDF Polos Kop Surat**:
+  - **Cetak Form Jadi (Pre-Printed)**: Mencetak **teks data saja** tanpa kop/garis ulang, dengan posisi terkalibrasi millimeter-presisi pas di tengah kertas **A4** agar langsung pas saat dicetak ke blangko fisik PT MANNA (**PO Supplier `211×161mm`**, **Surat Jalan `211×161mm`** beserta No. Pol & 10 baris bergaris, serta **Invoice `161×211mm`** otomatis pas di tengah A4 `+24.5 mm` lengkap dengan **PPN 11% opsional** & **Terbilang Rupiah otomatis**).
+  - Tersedia pengaturan **Kalibrasi Geser X / Y (mm)** di menu Owner (*Profil Perusahaan*) bila printer kantor perlu penyesuaian beberapa milimeter, serta tombol **PDF Kop** untuk kirim dokumen digital via Email/WhatsApp.
 - **Surat Jalan, Invoice & Pembayaran Customer (Staf 1 & Owner)**:
   - Pencatatan **DP & Pelunasan** dengan pembaruan status bayar otomatis (`Belum DP` → `DP Masuk` → `Lunas`).
   - Cetak **Surat Jalan PDF** (otomatis mengurangi `open_qty` di Schedule PPIC dan mengubah tahap menjadi `Selesai` saat sisa kirim `0`) serta **Invoice PDF**.
