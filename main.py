@@ -136,7 +136,7 @@ def login_page():
             u_in.on("keydown.enter", handle_login)
             p_in.on("keydown.enter", handle_login)
             ui.button("MASUK SISTEM", on_click=handle_login).classes("w-full mt-6 bg-blue-600 text-white font-bold")
-
+            ui.label("By Anjar.s").classes("text-xs text-gray-500 text-center w-full mb-4")
 
 # --- APLIKASI UTAMA ---
 @ui.page("/")
