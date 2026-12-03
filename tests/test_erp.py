@@ -343,9 +343,22 @@ def test_sap_flow_end_to_end(erp_env):
     )
     assert sq.status == "Open"
 
-    # 2) Convert to PO (with slash in PO number!)
-    jo, msg = services.buat_job_order(
+    # 2) Staf 1 blocked from inputting PO Masuk; Staf 2 converts Quotation to PO (with slash in PO number!)
+    denied_po, _ = services.buat_job_order(
         staf1,
+        {
+            "no_po": "PO-DENIED",
+            "nama_klien": "PT X",
+            "deskripsi_jasa": "Test",
+            "qty_order": 1,
+            "harga_satuan": 1000,
+            "deadline": str(date.today()),
+        },
+    )
+    assert denied_po is None
+
+    jo, msg = services.buat_job_order(
+        staf2,
         {
             "no_po": "PO/2026/001",
             "no_penawaran_asal": "SQ/2026/001",
@@ -369,7 +382,7 @@ def test_sap_flow_end_to_end(erp_env):
         assert sq_refreshed.status == "Converted to PO"
 
     jo_dup_sq, _ = services.buat_job_order(
-        staf1,
+        staf2,
         {
             "no_po": "PO/2026/002",
             "no_penawaran_asal": "SQ/2026/001",
@@ -455,9 +468,10 @@ def test_upload_security_and_cleanup(erp_env):
     assert fname2.endswith(".jpg")
     assert not saved_path.exists()
 
-    # Create PO linked to uploaded image, then owner deletes PO -> image cleaned up
+    # Create PO linked to uploaded image (Staf 2), then owner deletes PO -> image cleaned up
+    staf2 = services.login_user("staf 2", "123")
     jo, _ = services.buat_job_order(
-        staf1,
+        staf2,
         {
             "no_po": "PO/2026/99",
             "nama_klien": "PT Test",
@@ -509,7 +523,7 @@ def test_pdf_generation_with_logo_letterhead_and_unicode(erp_env):
         },
     )
     jo, _ = services.buat_job_order(
-        staf1,
+        staf2,
         {
             "no_po": "PO-UNI-01",
             "no_penawaran_asal": "SQ-UNI-01",
@@ -630,7 +644,7 @@ def test_kas_harian_and_akuntansi_global(erp_env):
     xlsx_bytes, _ = services.export_akuntansi_global_excel(staf2, "2026-12")
     assert xlsx_bytes is not None
     wb = load_workbook(io.BytesIO(xlsx_bytes))
-    assert wb.sheetnames == ["Ringkasan Keuangan", "Buku Kas & Jurnal", "Rekap Kategori", "Piutang & PO", "Pajak PPh 21"]
+    assert wb.sheetnames == ["Ringkasan Keuangan", "Buku Kas & Jurnal", "Rekap Kategori", "Piutang & PO", "PO Supplier", "Pajak PPh 21"]
 
     # Export PDF Buku Kas with PT Manna letterhead & logo
     pdf_bytes = pdf_gen.generate_laporan_kas_pdf(rows, summary, judul="LAPORAN AKUNTANSI GLOBAL")
@@ -649,3 +663,104 @@ def test_get_lan_urls_format():
         assert url.startswith("http://")
         assert url.endswith(":8080")
         assert "169.254." not in url
+
+
+# --- 9. PO SUPPLIER & REKAP PIUTANG (SUPPLIER & CUSTOMER) ---
+def test_po_supplier_and_rekap_piutang(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # Staf 2 & PPIC cannot create PO Supplier
+    denied_s2, _ = services.buat_po_supplier(
+        staf2,
+        {"no_po_supplier": "PO-SUP-X", "nama_supplier": "CV Baja", "deskripsi_barang": "Plat", "qty": 2, "harga_satuan": 500_000, "jatuh_tempo": str(date.today())},
+    )
+    assert denied_s2 is None
+    denied_ppic, _ = services.buat_po_supplier(
+        ppic,
+        {"no_po_supplier": "PO-SUP-X", "nama_supplier": "CV Baja", "deskripsi_barang": "Plat", "qty": 2, "harga_satuan": 500_000, "jatuh_tempo": str(date.today())},
+    )
+    assert denied_ppic is None
+
+    # Staf 2 inputs Customer PO (for Rekap Piutang Customer)
+    jo, msg_jo = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-CUST-01",
+            "nama_klien": "PT Klien Utama",
+            "deskripsi_jasa": "Fabrikasi Rangka",
+            "qty_order": 4,
+            "harga_satuan": 2_000_000,
+            "dp_masuk": 2_000_000,
+            "deadline": str(date.today() - timedelta(days=1)),  # overdue
+        },
+    )
+    assert jo is not None, msg_jo
+
+    # Staf 1 creates PO Supplier linked to Customer PO with 11% PPN & partial DP
+    po_sup, msg_sup = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP/2026/001",
+            "nama_supplier": "CV Baja Makmur",
+            "kontak_supplier": "021-8899-0011",
+            "referensi_po_customer": "PO-CUST-01",
+            "deskripsi_barang": "Plat SUS304 tebal 5mm (1200×2400mm)",
+            "qty": 5,
+            "satuan": "lembar",
+            "harga_satuan": 1_000_000,
+            "ppn_persen": 11.0,
+            "dibayar": 1_550_000,
+            "jatuh_tempo": str(date.today() + timedelta(days=14)),
+        },
+    )
+    assert po_sup is not None, msg_sup
+    assert po_sup.total_nilai == 5_550_000.0
+    assert po_sup.status_bayar == "DP / Sebagian"
+
+    # Reject duplicate & overpayment
+    dup_sup, _ = services.buat_po_supplier(
+        staf1,
+        {"no_po_supplier": "PO-SUP/2026/001", "nama_supplier": "CV Lain", "deskripsi_barang": "Baut", "qty": 1, "harga_satuan": 1000, "jatuh_tempo": str(date.today())},
+    )
+    assert dup_sup is None
+    over_sup, _ = services.catat_pembayaran_supplier(staf1, po_sup.id, 5_000_000)
+    assert over_sup is None
+
+    # Check Rekap Piutang Supplier & Customer before full payment
+    r_sup = services.rekap_piutang_supplier()
+    assert r_sup["total_nilai"] == 5_550_000.0
+    assert r_sup["total_dibayar"] == 1_550_000.0
+    assert r_sup["total_sisa"] == 4_000_000.0
+    assert r_sup["belum_lunas_count"] == 1
+    assert r_sup["per_supplier"][0]["nama_supplier"] == "CV Baja Makmur"
+
+    r_cust = services.rekap_piutang_customer()
+    assert r_cust["total_nilai"] == 8_000_000.0
+    assert r_cust["total_terbayar"] == 2_000_000.0
+    assert r_cust["total_piutang"] == 6_000_000.0
+    assert r_cust["overdue_count"] == 1
+
+    # Pay remaining supplier balance -> Lunas & update delivery status -> Diterima
+    paid_sup, _ = services.catat_pembayaran_supplier(staf1, po_sup.id, 4_000_000)
+    assert paid_sup.status_bayar == "Lunas"
+    recv_sup, _ = services.update_status_barang_supplier(staf1, po_sup.id, "Diterima")
+    assert recv_sup.status_barang == "Diterima"
+
+    # Generate PDF PO Supplier with PT Manna letterhead & logo
+    po_sup_pdf = pdf_gen.generate_po_supplier_pdf(paid_sup)
+    assert po_sup_pdf.startswith(b"%PDF-")
+    assert len(po_sup_pdf) > 10_000
+
+    # Global accounting includes PO Supplier totals
+    acc_sum = services.ringkasan_akuntansi_global()
+    assert acc_sum["total_po_supplier"] == 5_550_000.0
+    assert acc_sum["total_sisa_supplier"] == 0.0
+
+    # Only Owner can delete PO Supplier
+    del_denied, _ = services.hapus_po_supplier(staf1, po_sup.id)
+    assert not del_denied
+    del_ok, _ = services.hapus_po_supplier(owner, po_sup.id)
+    assert del_ok

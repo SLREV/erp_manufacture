@@ -93,8 +93,19 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("Penawaran & Pajak").click()
             await user.should_see("Modul Administrasi Pajak & Penawaran")
 
-            user.find("PO Masuk & Surat Jalan").click()
-            await user.should_see("Modul PO Masuk, Gambar Kerja & Surat Jalan")
+            user.find("Input PO Masuk").click()
+            await user.should_see("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)")
+            tables = list(user.find(ui.table).elements)
+            assert any(any(r.get("no_po") == "PO-UI-1" for r in tbl.rows) for tbl in tables)
+
+            user.find("PO Supplier").click()
+            await user.should_see("Modul Purchase Order (PO) ke Supplier (Staf 1)")
+
+            user.find("Rekap Piutang").click()
+            await user.should_see("Rekap Piutang Supplier & Piutang Customer (Staf 1)")
+
+            user.find("Surat Jalan & Invoice").click()
+            await user.should_see("Modul Surat Jalan, Invoice & Pembayaran Customer (Staf 1)")
             await user.should_see("PO-UI-1")
 
             user.find("Schedule PPIC & Gambar").click()
@@ -104,29 +115,37 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_see("Laporan Laba/Rugi per Job Order & Audit Log")
             await user.should_see("Profil Perusahaan & Logo Kop Surat PDF")
 
-            # 5) Login as 'staf 1' (sales) -> sees Kas Harian, NOT Akuntansi Global
+            # 5) Login as 'staf 1' (sales) -> PO Supplier, Rekap Piutang, Surat Jalan & Invoice, Kas Harian
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
             set_login_fields("staf 1", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf 1 - Admin Penjualan")
-            await user.should_see("PO Masuk & Surat Jalan")
+            await user.should_see("PO Supplier")
+            await user.should_see("Rekap Piutang")
+            await user.should_see("Surat Jalan & Invoice")
             await user.should_see("Kas Harian")
+            await user.should_not_see("Input PO Masuk")
             await user.should_not_see("Penawaran & Pajak")
             await user.should_not_see("Akuntansi Global")
             user.find("Kas Harian").click()
             await user.should_see("Manajemen Akuntansi — Kas Harian (Staf 1)")
 
-            # 6) Login as 'staf 2' (pajak) -> sees Akuntansi Global, NOT Kas Harian
+            # 6) Login as 'staf 2' (pajak) -> Penawaran & Pajak, Input PO Masuk, Akuntansi Global
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
             set_login_fields("staf 2", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf 2 - Admin Pajak")
             await user.should_see("Penawaran & Pajak")
+            await user.should_see("Input PO Masuk")
             await user.should_see("Akuntansi Global")
-            await user.should_not_see("PO Masuk & Surat Jalan")
+            await user.should_not_see("PO Supplier")
+            await user.should_not_see("Rekap Piutang")
+            await user.should_not_see("Surat Jalan & Invoice")
             await user.should_not_see("Kas Harian")
+            user.find("Input PO Masuk").click()
+            await user.should_see("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)")
             user.find("Akuntansi Global").click()
             await user.should_see("Manajemen Akuntansi Global (Admin / Staf 2)")
 
@@ -139,7 +158,9 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_see("Selamat Datang, Staf Engineering & PPIC")
             await user.should_not_see("Total Nilai PO")
             await user.should_not_see("Laba Kotor")
-            await user.should_not_see("PO Masuk & Surat Jalan")
+            await user.should_not_see("Input PO Masuk")
+            await user.should_not_see("PO Supplier")
+            await user.should_not_see("Surat Jalan & Invoice")
             await user.should_not_see("Kas Harian")
             await user.should_not_see("Akuntansi Global")
 
