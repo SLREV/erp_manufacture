@@ -19,42 +19,57 @@ for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
 echo.
 echo Akun Default (Password: 123):
 echo   - owner   (Direktur / Pemilik)
-echo   - staf 1  (PO Masuk, Surat Jalan, Kas Harian)
-echo   - staf 2  (Penawaran, Pajak, Akuntansi Global)
+echo   - staf 1  (PO Supplier, Rekap Piutang, Surat Jalan ^& Invoice, Kas Harian)
+echo   - staf 2  (Penawaran, Pajak, Input PO Masuk, Akuntansi Global)
 echo   - ppic    (Schedule Produksi ^& Gambar Kerja)
 echo.
 echo Jangan tutup jendela ini selama staf sedang mengakses aplikasi.
 echo ====================================================================
 echo.
 
+:: Cek apakah port 8080 sudah aktif dipakai proses lain
+netstat -ano | findstr /R ":8080 .*LISTENING" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [PERINGATAN] Port 8080 sudah dipakai ^(kemungkinan server ERP sudah menyala di jendela lain^).
+    netstat -ano | findstr /R ":8080 .*LISTENING"
+    echo.
+    echo Tutup server ERP yang lama terlebih dahulu jika ingin restart ulang.
+    goto :selesai
+)
+
 if exist "MiniERP_Manufaktur.exe" (
     MiniERP_Manufaktur.exe
     goto :selesai
 )
 
-:: Buat virtual environment otomatis jika belum ada
-if not exist ".venv\Scripts\python.exe" (
+:: Pilih .venv atau venv jika sudah ada; jika belum, buat .venv otomatis
+set "PY_EXE="
+if exist ".venv\Scripts\python.exe" set "PY_EXE=.venv\Scripts\python.exe"
+if not defined PY_EXE if exist "venv\Scripts\python.exe" set "PY_EXE=venv\Scripts\python.exe"
+
+if not defined PY_EXE (
     echo [INFO] Menyiapkan environment Python ^(.venv^) untuk pertama kali...
     python -m venv .venv
     if errorlevel 1 (
         echo [GAGAL] Python tidak ditemukan. Pastikan Python 3.10+ sudah terpasang dan masuk PATH.
         goto :selesai
     )
+    set "PY_EXE=.venv\Scripts\python.exe"
 )
 
 :: Cek apakah library utama sudah terpasang, jika belum otomatis install requirements.txt
-.venv\Scripts\python.exe -c "import nicegui, sqlmodel, fpdf, openpyxl, PIL" >nul 2>&1
+"%PY_EXE%" -c "import nicegui, sqlmodel, fpdf, openpyxl, PIL" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] Memasang dependensi dari requirements.txt ^(hanya sekali di awal^)...
-    .venv\Scripts\python.exe -m pip install --upgrade pip
-    .venv\Scripts\python.exe -m pip install -r requirements.txt
+    "%PY_EXE%" -m pip install --upgrade pip
+    "%PY_EXE%" -m pip install -r requirements.txt
     if errorlevel 1 (
         echo [GAGAL] Gagal memasang library dari requirements.txt. Periksa koneksi internet Anda.
         goto :selesai
     )
 )
 
-.venv\Scripts\python.exe main.py
+"%PY_EXE%" main.py
 
 :selesai
 echo.

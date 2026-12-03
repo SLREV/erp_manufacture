@@ -21,6 +21,7 @@ from models import (
     DEFAULT_COMPANY_NAME,
     JobOrder,
     PajakPPh21,
+    PurchaseOrderSupplier,
     SalesQuotation,
     TransaksiKas,
     User,
@@ -30,6 +31,7 @@ from models import (
     VALID_PPH21_CATEGORIES,
     VALID_PPIC_STAGES,
     VALID_ROLES,
+    VALID_SUPPLIER_DELIVERY_STATUS,
     hash_pwd,
     is_legacy_hash,
     verify_pwd,
@@ -578,8 +580,8 @@ def hitung_status_bayar(total_nilai_po: float, dp_masuk: float) -> str:
 
 
 def buat_job_order(user: dict, data: dict) -> tuple[Optional[JobOrder], str]:
-    if not _has_role(user, ("owner", "sales")):
-        return None, "Akses ditolak: hanya Staf Sales atau Owner yang dapat menginput PO Masuk."
+    if not _has_role(user, ("owner", "pajak")):
+        return None, "Akses ditolak: hanya Staf 2 atau Owner yang dapat menginput PO Masuk (Data PO)."
 
     no_po = str(data.get("no_po", "")).strip()
     no_penawaran_asal = str(data.get("no_penawaran_asal", "")).strip()
@@ -731,6 +733,303 @@ def proses_surat_jalan(user: dict, po_id: int, qty_kirim: int) -> tuple[Optional
         session.commit()
         session.refresh(jo)
         return jo, "Surat Jalan berhasil diproses & Schedule PPIC otomatis berkurang!"
+
+
+# --- STAF 1: PO SUPPLIER & REKAP PIUTANG (SUPPLIER & CUSTOMER) ---
+def hitung_po_supplier(qty: int, harga_satuan: float, ppn_persen: float = 0.0) -> dict:
+    subtotal = round(qty * harga_satuan, 2)
+    ppn = round(subtotal * (ppn_persen / 100.0), 2)
+    total_nilai = round(subtotal + ppn, 2)
+    return {"subtotal": subtotal, "ppn": ppn, "total_nilai": total_nilai}
+
+
+def hitung_status_bayar_supplier(total_nilai: float, dibayar: float) -> str:
+    if total_nilai > 0 and dibayar >= total_nilai:
+        return "Lunas"
+    if dibayar > 0:
+        return "DP / Sebagian"
+    return "Belum Bayar"
+
+
+def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupplier], str]:
+    if not _has_role(user, ("owner", "sales")):
+        return None, "Akses ditolak: hanya Staf 1 atau Owner yang dapat membuat PO Supplier."
+
+    no_po = str(data.get("no_po_supplier", "")).strip()
+    nama_supplier = str(data.get("nama_supplier", "")).strip()
+    deskripsi = str(data.get("deskripsi_barang", "")).strip()
+    if not no_po or not nama_supplier or not deskripsi:
+        return None, "No. PO Supplier, Nama Supplier, dan Deskripsi Barang wajib diisi."
+
+    jt_raw = data.get("jatuh_tempo")
+    if isinstance(jt_raw, date):
+        jatuh_tempo = jt_raw
+    elif isinstance(jt_raw, str):
+        try:
+            jatuh_tempo = date.fromisoformat(jt_raw.strip())
+        except ValueError:
+            return None, "Format Jatuh Tempo harus YYYY-MM-DD."
+    else:
+        return None, "Jatuh Tempo wajib diisi dengan format YYYY-MM-DD."
+
+    tgl_raw = data.get("tanggal_po", date.today())
+    if isinstance(tgl_raw, date):
+        tanggal_po = tgl_raw
+    elif isinstance(tgl_raw, str):
+        try:
+            tanggal_po = date.fromisoformat(tgl_raw.strip())
+        except ValueError:
+            return None, "Format Tanggal PO harus YYYY-MM-DD."
+    else:
+        tanggal_po = date.today()
+
+    try:
+        qty = int(data["qty"])
+        harga_satuan = float(data["harga_satuan"])
+        ppn_persen = float(data.get("ppn_persen", 0.0) or 0.0)
+        dibayar = float(data.get("dibayar", 0.0) or 0.0)
+    except (KeyError, TypeError, ValueError):
+        return None, "Qty, Harga Satuan, PPN, dan Pembayaran Awal harus berupa angka valid."
+
+    if qty <= 0:
+        return None, "Qty harus lebih besar dari 0."
+    if harga_satuan < 0 or dibayar < 0:
+        return None, "Harga Satuan dan Pembayaran Awal tidak boleh negatif."
+    if not (0.0 <= ppn_persen <= 100.0):
+        return None, "PPN harus berada antara 0% dan 100%."
+
+    calc = hitung_po_supplier(qty, harga_satuan, ppn_persen)
+    total_nilai = calc["total_nilai"]
+    if dibayar > total_nilai:
+        return None, f"Pembayaran awal (Rp {dibayar:,.0f}) melebihi Total Nilai PO Supplier (Rp {total_nilai:,.0f})."
+
+    satuan = str(data.get("satuan", "pcs")).strip() or "pcs"
+    kontak = str(data.get("kontak_supplier", "")).strip()
+    ref_po_cust = str(data.get("referensi_po_customer", "")).strip()
+    status_bayar = hitung_status_bayar_supplier(total_nilai, dibayar)
+
+    with Session(models.engine) as session:
+        if session.exec(
+            select(PurchaseOrderSupplier).where(PurchaseOrderSupplier.no_po_supplier == no_po)
+        ).first():
+            return None, f"Nomor PO Supplier '{no_po}' sudah terdaftar."
+
+        po_sup = PurchaseOrderSupplier(
+            no_po_supplier=no_po,
+            tanggal_po=tanggal_po,
+            jatuh_tempo=jatuh_tempo,
+            nama_supplier=nama_supplier,
+            kontak_supplier=kontak,
+            referensi_po_customer=ref_po_cust,
+            deskripsi_barang=deskripsi,
+            qty=qty,
+            satuan=satuan,
+            harga_satuan=harga_satuan,
+            ppn_persen=ppn_persen,
+            total_nilai=total_nilai,
+            dibayar=round(dibayar, 2),
+            status_bayar=status_bayar,
+            dicatat_oleh=user.get("username", ""),
+        )
+        session.add(po_sup)
+        catat_log(
+            session,
+            user,
+            f"Membuat PO Supplier {po_sup.no_po_supplier} ke {po_sup.nama_supplier} (Total Rp {po_sup.total_nilai:,.0f})",
+        )
+        try:
+            session.commit()
+            session.refresh(po_sup)
+            return po_sup, f"PO Supplier '{po_sup.no_po_supplier}' berhasil dibuat!"
+        except IntegrityError:
+            session.rollback()
+            return None, f"Nomor PO Supplier '{no_po}' sudah terdaftar."
+
+
+def catat_pembayaran_supplier(user: dict, sup_po_id: int, nominal: float) -> tuple[Optional[PurchaseOrderSupplier], str]:
+    if not _has_role(user, ("owner", "sales")):
+        return None, "Akses ditolak: hanya Staf 1 atau Owner yang dapat mencatat pembayaran PO Supplier."
+
+    try:
+        bayar = round(float(nominal), 2)
+    except (TypeError, ValueError):
+        return None, "Nominal pembayaran harus berupa angka."
+
+    if bayar <= 0:
+        return None, "Nominal pembayaran harus lebih besar dari 0."
+
+    with Session(models.engine) as session:
+        po_sup = session.get(PurchaseOrderSupplier, sup_po_id)
+        if not po_sup:
+            return None, "PO Supplier tidak ditemukan."
+
+        sisa = round(po_sup.total_nilai - po_sup.dibayar, 2)
+        if sisa <= 0:
+            return None, f"PO Supplier {po_sup.no_po_supplier} sudah Lunas."
+        if bayar > sisa:
+            return None, f"Nominal (Rp {bayar:,.0f}) melebihi sisa tagihan supplier (Rp {sisa:,.0f})."
+
+        po_sup.dibayar = round(po_sup.dibayar + bayar, 2)
+        po_sup.status_bayar = hitung_status_bayar_supplier(po_sup.total_nilai, po_sup.dibayar)
+        catat_log(
+            session,
+            user,
+            f"Bayar PO Supplier {po_sup.no_po_supplier} ({po_sup.nama_supplier}) Rp {bayar:,.0f} -> {po_sup.status_bayar}",
+        )
+        session.commit()
+        session.refresh(po_sup)
+        return po_sup, f"Pembayaran Rp {bayar:,.0f} ke {po_sup.nama_supplier} tercatat ({po_sup.status_bayar})."
+
+
+def update_status_barang_supplier(user: dict, sup_po_id: int, status_barang: str) -> tuple[Optional[PurchaseOrderSupplier], str]:
+    if not _has_role(user, ("owner", "sales")):
+        return None, "Akses ditolak."
+    if status_barang not in VALID_SUPPLIER_DELIVERY_STATUS:
+        return None, f"Status barang tidak valid. Pilih: {', '.join(VALID_SUPPLIER_DELIVERY_STATUS)}."
+
+    with Session(models.engine) as session:
+        po_sup = session.get(PurchaseOrderSupplier, sup_po_id)
+        if not po_sup:
+            return None, "PO Supplier tidak ditemukan."
+        po_sup.status_barang = status_barang
+        catat_log(session, user, f"Update status barang PO Supplier {po_sup.no_po_supplier} -> {status_barang}")
+        session.commit()
+        session.refresh(po_sup)
+        return po_sup, f"Status penerimaan PO {po_sup.no_po_supplier} diperbarui ke '{status_barang}'."
+
+
+def hapus_po_supplier(user: dict, sup_po_id: int) -> tuple[bool, str]:
+    if not _has_role(user, ("owner",)):
+        return False, "Akses ditolak: hanya Owner yang dapat menghapus PO Supplier."
+    with Session(models.engine) as session:
+        po_sup = session.get(PurchaseOrderSupplier, sup_po_id)
+        if not po_sup:
+            return False, "PO Supplier tidak ditemukan."
+        no_po = po_sup.no_po_supplier
+        catat_log(session, user, f"OWNER menghapus PO Supplier {no_po} ({po_sup.nama_supplier})")
+        session.delete(po_sup)
+        session.commit()
+        return True, f"PO Supplier '{no_po}' berhasil dihapus."
+
+
+def rekap_piutang_supplier() -> dict:
+    """Rekap hutang/piutang supplier berdasarkan seluruh PO Supplier (agregasi per supplier & detail)."""
+    today = date.today()
+    with Session(models.engine) as session:
+        items = list(session.exec(select(PurchaseOrderSupplier).order_by(PurchaseOrderSupplier.jatuh_tempo.asc())).all())
+
+    per_supplier: dict[str, dict] = {}
+    details: list[dict] = []
+    total_nilai = 0.0
+    total_dibayar = 0.0
+    total_sisa = 0.0
+    overdue_count = 0
+
+    for item in items:
+        sisa = max(0.0, round(item.total_nilai - item.dibayar, 2))
+        is_overdue = sisa > 0 and item.jatuh_tempo < today
+        if is_overdue:
+            overdue_count += 1
+        total_nilai = round(total_nilai + item.total_nilai, 2)
+        total_dibayar = round(total_dibayar + item.dibayar, 2)
+        total_sisa = round(total_sisa + sisa, 2)
+
+        bucket = per_supplier.setdefault(
+            item.nama_supplier,
+            {"nama_supplier": item.nama_supplier, "jumlah_po": 0, "total_nilai": 0.0, "dibayar": 0.0, "sisa": 0.0},
+        )
+        bucket["jumlah_po"] += 1
+        bucket["total_nilai"] = round(bucket["total_nilai"] + item.total_nilai, 2)
+        bucket["dibayar"] = round(bucket["dibayar"] + item.dibayar, 2)
+        bucket["sisa"] = round(bucket["sisa"] + sisa, 2)
+
+        details.append({
+            "id": item.id,
+            "no_po_supplier": item.no_po_supplier,
+            "nama_supplier": item.nama_supplier,
+            "deskripsi_barang": item.deskripsi_barang,
+            "tanggal_po": item.tanggal_po.strftime("%d-%m-%Y"),
+            "jatuh_tempo": item.jatuh_tempo.strftime("%d-%m-%Y"),
+            "total_nilai": item.total_nilai,
+            "dibayar": item.dibayar,
+            "sisa": sisa,
+            "status_bayar": item.status_bayar,
+            "status_barang": item.status_barang,
+            "overdue": is_overdue,
+            "obj": item,
+        })
+
+    ringkasan_per_supplier = sorted(per_supplier.values(), key=lambda x: x["sisa"], reverse=True)
+    return {
+        "total_po": len(items),
+        "total_nilai": total_nilai,
+        "total_dibayar": total_dibayar,
+        "total_sisa": total_sisa,
+        "overdue_count": overdue_count,
+        "belum_lunas_count": sum(1 for d in details if d["sisa"] > 0),
+        "per_supplier": ringkasan_per_supplier,
+        "details": details,
+    }
+
+
+def rekap_piutang_customer() -> dict:
+    """Rekap piutang customer berdasarkan PO Masuk & Invoice (agregasi per customer & detail)."""
+    today = date.today()
+    with Session(models.engine) as session:
+        orders = list(session.exec(select(JobOrder).order_by(JobOrder.deadline.asc())).all())
+
+    per_customer: dict[str, dict] = {}
+    details: list[dict] = []
+    total_nilai = 0.0
+    total_terbayar = 0.0
+    total_piutang = 0.0
+    overdue_count = 0
+
+    for o in orders:
+        sisa = max(0.0, round(o.total_nilai_po - o.dp_masuk, 2))
+        is_overdue = sisa > 0 and o.deadline < today
+        if is_overdue:
+            overdue_count += 1
+        total_nilai = round(total_nilai + o.total_nilai_po, 2)
+        total_terbayar = round(total_terbayar + o.dp_masuk, 2)
+        total_piutang = round(total_piutang + sisa, 2)
+
+        bucket = per_customer.setdefault(
+            o.nama_klien,
+            {"nama_klien": o.nama_klien, "jumlah_po": 0, "total_nilai": 0.0, "terbayar": 0.0, "sisa_piutang": 0.0},
+        )
+        bucket["jumlah_po"] += 1
+        bucket["total_nilai"] = round(bucket["total_nilai"] + o.total_nilai_po, 2)
+        bucket["terbayar"] = round(bucket["terbayar"] + o.dp_masuk, 2)
+        bucket["sisa_piutang"] = round(bucket["sisa_piutang"] + sisa, 2)
+
+        details.append({
+            "id": o.id,
+            "no_po": o.no_po,
+            "nama_klien": o.nama_klien,
+            "deskripsi_jasa": o.deskripsi_jasa,
+            "tanggal_po": o.tanggal_po.strftime("%d-%m-%Y"),
+            "deadline": o.deadline.strftime("%d-%m-%Y"),
+            "total_nilai": o.total_nilai_po,
+            "terbayar": o.dp_masuk,
+            "sisa_piutang": sisa,
+            "status_bayar": o.status_bayar,
+            "stage_ppic": o.stage_ppic,
+            "overdue": is_overdue,
+            "obj": o,
+        })
+
+    ringkasan_per_customer = sorted(per_customer.values(), key=lambda x: x["sisa_piutang"], reverse=True)
+    return {
+        "total_po": len(orders),
+        "total_nilai": total_nilai,
+        "total_terbayar": total_terbayar,
+        "total_piutang": total_piutang,
+        "overdue_count": overdue_count,
+        "belum_lunas_count": sum(1 for d in details if d["sisa_piutang"] > 0),
+        "per_customer": ringkasan_per_customer,
+        "details": details,
+    }
 
 
 # --- STAF 3: UPDATE STAGE PPIC & HPP AKTUAL ---
@@ -958,15 +1257,18 @@ def ringkasan_akuntansi_global(periode: Optional[str] = None) -> dict:
     with Session(models.engine) as session:
         all_tx = list(session.exec(select(TransaksiKas)).all())
         all_po = list(session.exec(select(JobOrder)).all())
+        all_sup_po = list(session.exec(select(PurchaseOrderSupplier)).all())
         all_pph21 = list(session.exec(select(PajakPPh21)).all())
 
     if clean_periode:
         tx_list = [t for t in all_tx if t.tanggal.strftime("%Y-%m") == clean_periode]
         po_list = [p for p in all_po if p.tanggal_po.strftime("%Y-%m") == clean_periode]
+        sup_po_list = [s for s in all_sup_po if s.tanggal_po.strftime("%Y-%m") == clean_periode]
         pph_list = [r for r in all_pph21 if r.periode == clean_periode]
     else:
         tx_list = all_tx
         po_list = all_po
+        sup_po_list = all_sup_po
         pph_list = all_pph21
 
     total_pemasukan = round(sum(t.nominal for t in tx_list if t.jenis == "Pemasukan"), 2)
@@ -1015,12 +1317,15 @@ def ringkasan_akuntansi_global(periode: Optional[str] = None) -> dict:
 
     rekap_kategori = sorted(kat_map.values(), key=lambda x: x["pengeluaran"] + x["pemasukan"], reverse=True)
 
-    # Ringkasan PO, Piutang (AR), HPP & Pajak PPh 21
+    # Ringkasan PO Customer, PO Supplier, Piutang (AR), Hutang Supplier (AP), HPP & Pajak PPh 21
     total_omzet_po = round(sum(p.total_nilai_po for p in po_list), 2)
     total_bayar_po = round(sum(p.dp_masuk for p in po_list), 2)
     total_piutang_po = round(sum(max(0.0, p.total_nilai_po - p.dp_masuk) for p in po_list), 2)
     total_hpp_aktual = round(sum(p.hpp_aktual for p in po_list), 2)
     laba_kotor_po = round(total_omzet_po - total_hpp_aktual, 2)
+    total_po_supplier = round(sum(s.total_nilai for s in sup_po_list), 2)
+    total_bayar_supplier = round(sum(s.dibayar for s in sup_po_list), 2)
+    total_sisa_supplier = round(sum(max(0.0, s.total_nilai - s.dibayar) for s in sup_po_list), 2)
     total_pph21 = round(sum(r.potongan_pph21 for r in pph_list), 2)
 
     return {
@@ -1040,6 +1345,9 @@ def ringkasan_akuntansi_global(periode: Optional[str] = None) -> dict:
         "total_piutang_po": total_piutang_po,
         "total_hpp_aktual": total_hpp_aktual,
         "laba_kotor_po": laba_kotor_po,
+        "total_po_supplier": total_po_supplier,
+        "total_bayar_supplier": total_bayar_supplier,
+        "total_sisa_supplier": total_sisa_supplier,
         "total_pph21": total_pph21,
     }
 
@@ -1059,13 +1367,16 @@ def export_akuntansi_global_excel(user: dict, periode: Optional[str] = None) -> 
 
     with Session(models.engine) as session:
         all_po = list(session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all())
+        all_sup_po = list(session.exec(select(PurchaseOrderSupplier).order_by(PurchaseOrderSupplier.id.desc())).all())
         all_pph = list(session.exec(select(PajakPPh21).order_by(PajakPPh21.periode.desc())).all())
 
     if clean_periode:
         po_list = [p for p in all_po if p.tanggal_po.strftime("%Y-%m") == clean_periode]
+        sup_po_list = [s for s in all_sup_po if s.tanggal_po.strftime("%Y-%m") == clean_periode]
         pph_list = [r for r in all_pph if r.periode == clean_periode]
     else:
         po_list = all_po
+        sup_po_list = all_sup_po
         pph_list = all_pph
 
     wb = Workbook()
@@ -1091,6 +1402,8 @@ def export_akuntansi_global_excel(user: dict, periode: Optional[str] = None) -> 
         ("Total Omzet Job Order (PO)", summary["periode"], summary["total_omzet_po"]),
         ("Total Pembayaran PO Masuk (DP/Pelunasan)", summary["periode"], summary["total_bayar_po"]),
         ("Total Piutang PO Belum Tertagih (AR)", summary["periode"], summary["total_piutang_po"]),
+        ("Total Nilai PO Supplier", summary["periode"], summary["total_po_supplier"]),
+        ("Total Sisa Tagihan Supplier", summary["periode"], summary["total_sisa_supplier"]),
         ("Total HPP Aktual Produksi", summary["periode"], summary["total_hpp_aktual"]),
         ("Laba Kotor Job Order (Omzet - HPP)", summary["periode"], summary["laba_kotor_po"]),
         ("Total Potongan Pajak PPh 21", summary["periode"], summary["total_pph21"]),
@@ -1178,7 +1491,21 @@ def export_akuntansi_global_excel(user: dict, periode: Optional[str] = None) -> 
         for col_i in (5, 6, 7, 8):
             ws_po.cell(row=r, column=col_i).number_format = "#,##0"
 
-    # Sheet 5: Pajak PPh 21
+    # Sheet 5: PO Supplier & Tagihan Supplier
+    ws_sup = wb.create_sheet(title="PO Supplier")
+    ws_sup.append(["No. PO Supplier", "Tanggal PO", "Jatuh Tempo", "Supplier", "Status Bayar", "Status Barang", "Total Nilai (Rp)", "Dibayar (Rp)", "Sisa Tagihan (Rp)"])
+    for col_idx in range(1, 10):
+        c = ws_sup.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+    for s in sup_po_list:
+        sisa_s = max(0.0, round(s.total_nilai - s.dibayar, 2))
+        ws_sup.append([s.no_po_supplier, str(s.tanggal_po), str(s.jatuh_tempo), s.nama_supplier, s.status_bayar, s.status_barang, s.total_nilai, s.dibayar, sisa_s])
+    for r in range(2, ws_sup.max_row + 1):
+        for col_i in (7, 8, 9):
+            ws_sup.cell(row=r, column=col_i).number_format = "#,##0"
+
+    # Sheet 6: Pajak PPh 21
     ws_pph = wb.create_sheet(title="Pajak PPh 21")
     ws_pph.append(["Periode", "Nama Penerima", "Kategori", "Penghasilan Bruto (Rp)", "Potongan PPh 21 (Rp)"])
     for col_idx in range(1, 6):
@@ -1191,7 +1518,7 @@ def export_akuntansi_global_excel(user: dict, periode: Optional[str] = None) -> 
         for col_i in (4, 5):
             ws_pph.cell(row=r, column=col_i).number_format = "#,##0"
 
-    for ws in (ws_sum, ws_kas, ws_kat, ws_po, ws_pph):
+    for ws in (ws_sum, ws_kas, ws_kat, ws_po, ws_sup, ws_pph):
         for col in ws.columns:
             max_len = max((len(str(cell.value or "")) for cell in col), default=10)
             ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)

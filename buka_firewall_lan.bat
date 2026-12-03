@@ -18,9 +18,15 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-:: Hapus rule lama jika ada agar tidak duplikat, lalu buat rule baru
+:: 1. Hapus aturan BLOCK otomatis Python yang sering menghalangi koneksi LAN
+powershell -NoProfile -Command "Get-NetFirewallRule -Action Block -Direction Inbound -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*python*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+
+:: 2. Atur profil jaringan aktif menjadi Private Network
+powershell -NoProfile -Command "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue"
+
+:: 3. Hapus rule lama lalu buka port 8080 untuk seluruh profil jaringan lokal
 netsh advfirewall firewall delete rule name="Mini-ERP Manufaktur (Port 8080)" >nul 2>&1
-netsh advfirewall firewall add rule name="Mini-ERP Manufaktur (Port 8080)" dir=in action=allow protocol=TCP localport=8080 profile=private,domain
+netsh advfirewall firewall add rule name="Mini-ERP Manufaktur (Port 8080)" dir=in action=allow protocol=TCP localport=8080 profile=any
 
 if %errorlevel% equ 0 (
     echo [BERHASIL] Port 8080 sudah dibuka di Windows Firewall untuk jaringan LAN!
@@ -41,8 +47,8 @@ for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do (
 echo --------------------------------------------------------------------
 echo.
 echo Catatan:
-echo  1. Pastikan Wi-Fi / LAN Komputer Induk diatur ke "Private Network".
-echo  2. Komputer Staf 1, Staf 2, dan PPIC harus di Wi-Fi / router yang sama.
-echo  3. Jalankan "jalankan_server_erp.bat" atau "MiniERP_Manufaktur.exe".
+echo  1. Komputer Staf 1, Staf 2, dan PPIC harus di Wi-Fi / router yang sama.
+echo  2. Jalankan "jalankan_server_erp.bat" atau "MiniERP_Manufaktur.exe".
+echo  3. Jika memakai antivirus pihak ketiga ^(Avast/Kaspersky/ESET^), izinkan port 8080.
 echo.
 pause

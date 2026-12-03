@@ -398,3 +398,78 @@ def generate_laporan_kas_pdf(
     pdf.cell(95, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     return bytes(pdf.output())
+
+
+def generate_po_supplier_pdf(po_sup, company: Optional[models.CompanyProfile] = None) -> bytes:
+    """Cetak PDF Purchase Order (PO) ke Supplier dengan Kop Surat & Logo PT MANNA."""
+    profile = _resolve_company(company)
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    _render_header(pdf, "PURCHASE ORDER (PO SUPPLIER)", company=profile)
+
+    meta_rows = [
+        ("Nomor PO Supplier", po_sup.no_po_supplier),
+        ("Tanggal PO", _fmt_date(po_sup.tanggal_po)),
+        ("Jatuh Tempo", _fmt_date(po_sup.jatuh_tempo)),
+        ("Kepada Supplier", po_sup.nama_supplier),
+    ]
+    if getattr(po_sup, "kontak_supplier", ""):
+        meta_rows.append(("Kontak / Alamat", po_sup.kontak_supplier))
+    if getattr(po_sup, "referensi_po_customer", ""):
+        meta_rows.append(("Ref. PO Customer", po_sup.referensi_po_customer))
+    meta_rows.append(("Status Bayar", po_sup.status_bayar))
+
+    for label, val in meta_rows:
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(45, 6.5, _safe_text(label), border=0)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 6.5, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(5)
+
+    subtotal = round(po_sup.qty * po_sup.harga_satuan, 2)
+    ppn = round(subtotal * (po_sup.ppn_persen / 100.0), 2)
+    sisa_bayar = max(0.0, round(po_sup.total_nilai - po_sup.dibayar, 2))
+
+    pdf.set_fill_color(230, 235, 245)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(85, 8, "Deskripsi Barang / Material / Jasa", border=1, align="L", fill=True)
+    pdf.cell(30, 8, "Qty", border=1, align="C", fill=True)
+    pdf.cell(35, 8, "Harga Satuan", border=1, align="R", fill=True)
+    pdf.cell(40, 8, "Subtotal", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.set_font("Helvetica", "", 10)
+    _render_row_with_wrapping(
+        pdf,
+        po_sup.deskripsi_barang,
+        85,
+        [
+            (30, f"{po_sup.qty} {po_sup.satuan}", "C"),
+            (35, f"{po_sup.harga_satuan:,.0f}", "R"),
+            (40, f"{subtotal:,.0f}", "R"),
+        ],
+    )
+    pdf.ln(5)
+
+    summary_rows = [
+        ("Subtotal :", _fmt_rp(subtotal)),
+        (f"PPN ({po_sup.ppn_persen:g}%) :", _fmt_rp(ppn)),
+        ("Total Nilai PO :", _fmt_rp(po_sup.total_nilai)),
+        ("Sudah Dibayar :", _fmt_rp(po_sup.dibayar)),
+        ("Sisa Tagihan Supplier :", _fmt_rp(sisa_bayar)),
+    ]
+    for idx, (lbl, val) in enumerate(summary_rows):
+        is_bold = idx in (2, 4)
+        pdf.set_font("Helvetica", "B" if is_bold else "", 10)
+        pdf.cell(150, 6.8, _safe_text(lbl), border=0, align="R")
+        pdf.cell(40, 6.8, _safe_text(val), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.ln(14)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(95, 6, "Dipesan Oleh (Purchasing / Staf 1),", border=0, align="C")
+    pdf.cell(95, 6, "Disetujui Oleh (Pimpinan / Supplier),", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(18)
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C")
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    return bytes(pdf.output())

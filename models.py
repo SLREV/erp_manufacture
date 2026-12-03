@@ -96,6 +96,8 @@ VALID_PPH21_CATEGORIES = ("Karyawan Tetap", "Tenaga Ahli/Borongan")
 VALID_KAS_JENIS = ("Pemasukan", "Pengeluaran")
 VALID_KAS_METODE = ("Tunai / Kas", "Transfer Bank")
 VALID_KAS_STATUS = ("Pending", "Terverifikasi")
+VALID_SUPPLIER_PAY_STATUS = ("Belum Bayar", "DP / Sebagian", "Lunas")
+VALID_SUPPLIER_DELIVERY_STATUS = ("Dipesan", "Diterima Sebagian", "Diterima")
 VALID_KAS_KATEGORI = (
     "Pembayaran Klien / DP",
     "Operasional Harian",
@@ -256,7 +258,28 @@ class TransaksiKas(SQLModel, table=True):
     diverifikasi_oleh: str = ""
 
 
-# --- 8. Audit Trail (Catatan Aktivitas) ---
+# --- 8. Modul PO ke Supplier & Rekap Piutang/Hutang Supplier (Staf 1 & Owner) ---
+class PurchaseOrderSupplier(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    no_po_supplier: str = Field(unique=True, index=True)
+    tanggal_po: date = Field(default_factory=date.today, index=True)
+    jatuh_tempo: date
+    nama_supplier: str
+    kontak_supplier: str = ""
+    referensi_po_customer: str = ""  # Opsional: ditautkan ke No. PO Masuk customer
+    deskripsi_barang: str
+    qty: int
+    satuan: str = "pcs"
+    harga_satuan: float
+    ppn_persen: float = 0.0
+    total_nilai: float
+    dibayar: float = 0.0
+    status_bayar: str = "Belum Bayar"  # 'Belum Bayar', 'DP / Sebagian', 'Lunas'
+    status_barang: str = "Dipesan"     # 'Dipesan', 'Diterima Sebagian', 'Diterima'
+    dicatat_oleh: str = ""
+
+
+# --- 9. Audit Trail (Catatan Aktivitas) ---
 class AuditLog(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     waktu: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

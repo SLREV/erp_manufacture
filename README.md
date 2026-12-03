@@ -33,9 +33,17 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - Pembuatan penawaran dengan kalkulasi otomatis **Subtotal, PPN (%), PPh 23 (%), dan Total Netto**.
   - Cetak **PDF Penawaran** dan pembatalan penawaran berstatus `Open`.
   - Pencatatan & rekap **Pajak PPh 21** per periode (`YYYY-MM`) untuk Karyawan Tetap dan Tenaga Ahli/Borongan.
-- **PO Masuk, Gambar Kerja, Pembayaran & Surat Jalan (`JobOrder`)**:
+- **Input PO Masuk & Gambar Kerja (`JobOrder` — Staf 2 & Owner)**:
   - **SAP Copy-To**: Salin data otomatis dari Penawaran `Open` ke PO baru (status penawaran otomatis berubah menjadi `Converted to PO`).
   - Upload **Gambar Kerja / Blueprint** (JPG/PNG, maks. 10 MB) dengan validasi ekstensi, magic bytes, sanitasi nama file, dan akses terproteksi login (`/uploads/{filename}`).
+  - PO yang diinput otomatis masuk ke **Schedule PPIC**, menu **Surat Jalan & Invoice (Staf 1)**, dan **Rekap Piutang Customer**.
+- **PO Supplier (`PurchaseOrderSupplier` — Staf 1 & Owner)**:
+  - Pembuatan Purchase Order (PO) pembelian material/jasa kepada supplier (dengan PPN opsional & tautan Ref. PO Customer).
+  - Cetak **PDF PO Supplier** resmi dengan Kop Surat & Logo PT MANNA, pencatatan pembayaran ke supplier (`Belum Bayar` → `DP / Sebagian` → `Lunas`), serta update status penerimaan barang (`Dipesan` / `Diterima Sebagian` / `Diterima`).
+- **Rekap Piutang Supplier & Customer (Staf 1 & Owner)**:
+  - **Tab Rekap Piutang Supplier** (berdasarkan PO Supplier): ringkasan per supplier, deteksi jatuh tempo, rincian tagihan, bayar cepat & cetak PDF PO.
+  - **Tab Rekap Piutang Customer** (berdasarkan PO Masuk & Invoice): ringkasan piutang per customer, deteksi overdue, rincian tagihan, catat pelunasan & cetak Invoice PDF.
+- **Surat Jalan, Invoice & Pembayaran Customer (Staf 1 & Owner)**:
   - Pencatatan **DP & Pelunasan** dengan pembaruan status bayar otomatis (`Belum DP` → `DP Masuk` → `Lunas`).
   - Cetak **Surat Jalan PDF** (otomatis mengurangi `open_qty` di Schedule PPIC dan mengubah tahap menjadi `Selesai` saat sisa kirim `0`) serta **Invoice PDF**.
 - **Manajemen Akuntansi — Kas Harian (Staf 1 & Owner)**:
@@ -70,8 +78,11 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 | Dashboard (Laba Kotor) | Ya | Tidak | Tidak | Tidak |
 | Master Klien (Tambah / Lihat) | Ya | Ya | Ya | Tidak |
 | Penawaran, PPN/PPh 23 & PPh 21 | Ya | Tidak | Ya | Tidak |
-| Akuntansi Global (Verifikasi Kas, Jurnal, Rekap, Piutang, Export) | Ya | Tidak | Ya | Tidak |
-| PO Masuk, Pembayaran, Surat Jalan & Invoice | Ya | Ya | Tidak | Tidak |
+| Input PO Masuk (Data PO + Gambar Kerja) | Ya | Tidak | Ya | Tidak |
+| Akuntansi Global (Verifikasi Kas, Jurnal, Rekap, Piutang, PO Supplier, Export) | Ya | Tidak | Ya | Tidak |
+| PO Supplier (Buat PO ke Supplier + PDF + Pembayaran) | Ya | Ya | Tidak | Tidak |
+| Rekap Piutang Supplier & Customer | Ya | Ya | Tidak | Tidak |
+| Surat Jalan, Invoice & Pembayaran Customer | Ya | Ya | Tidak | Tidak |
 | Kas Harian (Pemasukan & Pengeluaran Kas Harian) | Ya | Ya | Tidak | Tidak |
 | Schedule PPIC, Gambar Kerja & Input HPP Aktual | Ya | Tidak | Tidak | Ya |
 | Laba/Rugi, Export Excel, Hapus PO, Kelola User & Audit Log | Ya | Tidak | Tidak | Tidak |
