@@ -128,6 +128,14 @@ def test_user_management_rbac(erp_env):
     bad_role, _ = services.buat_user(owner, "badrole", "pass123", "Bad", "superadmin")
     assert bad_role is None
 
+    # Operator can rename own display name; cannot rename other users; owner can rename anyone
+    upd_self, _ = services.ubah_nama_user(staf1, staf1["id"], "Budi Santoso")
+    assert upd_self is not None and upd_self.nama_lengkap == "Budi Santoso"
+    denied_other, _ = services.ubah_nama_user(staf1, owner["id"], "Hack")
+    assert denied_other is None
+    upd_by_owner, _ = services.ubah_nama_user(owner, staf1["id"], "Rina Wijaya")
+    assert upd_by_owner is not None and upd_by_owner.nama_lengkap == "Rina Wijaya"
+
 
 def test_legacy_db_schema_migration(tmp_path):
     """Ensure older manufaktur.db without gambar_kerja upgrades cleanly."""

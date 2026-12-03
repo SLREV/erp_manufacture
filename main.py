@@ -1,6 +1,6 @@
 import html
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -244,7 +244,7 @@ def main_app():
         content_area.clear()
         with content_area:
             if page_name == "dashboard":
-                tampil_dashboard(role, user)
+                tampil_dashboard(role, user, render_page)
             elif page_name == "master_klien":
                 tampil_modul_klien(user, render_page)
             elif page_name == "pajak_penawaran":
@@ -333,15 +333,94 @@ def main_app():
 
 
 # --- 1. DASHBOARD ---
-def tampil_dashboard(role: str, user: dict):
-    ui.label(f"Selamat Datang, {user['nama']}").classes("text-2xl font-bold text-slate-800")
-    ui.label(f"Tanggal sistem: {date.today().strftime('%d-%m-%Y')}").classes("text-xs text-gray-500 mb-4")
+def _sapaan_waktu_id() -> tuple[str, str]:
+    """Kembalikan sapaan waktu Indonesia dan ikon Material yang sesuai."""
+    jam = datetime.now().hour
+    if 4 <= jam < 11:
+        return "Selamat Pagi", "wb_sunny"
+    if 11 <= jam < 15:
+        return "Selamat Siang", "light_mode"
+    if 15 <= jam < 18:
+        return "Selamat Sore", "wb_twilight"
+    return "Selamat Malam", "nights_stay"
+
+
+def _tanggal_lengkap_id(tgl: date) -> str:
+    hari_id = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+    bulan_id = (
+        "",
+        "Januari",
+        "Februari",
+        "Maret",
+        "April",
+        "Mei",
+        "Juni",
+        "Juli",
+        "Agustus",
+        "September",
+        "Oktober",
+        "November",
+        "Desember",
+    )
+    return f"{hari_id[tgl.weekday()]}, {tgl.day:02d} {bulan_id[tgl.month]} {tgl.year}"
+
+
+def tampil_dashboard(role: str, user: dict, refresh_fn=None):
+    today = date.today()
+    sapaan, ikon_waktu = _sapaan_waktu_id()
+
+    with ui.card().classes(
+        "w-full p-5 mb-5 rounded-xl shadow-md border-0 text-white"
+    ).style("background: linear-gradient(135deg, #1e293b 0%, #1d4ed8 60%, #0f172a 100%);"):
+        with ui.row().classes("w-full justify-between items-start flex-wrap gap-3"):
+            with ui.column().classes("gap-1"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon(ikon_waktu).classes("text-amber-300 text-lg")
+                    ui.label(f"{sapaan} • {_tanggal_lengkap_id(today)}").classes(
+                        "text-xs font-semibold uppercase tracking-wider text-blue-200"
+                    )
+                ui.label(f"Selamat Datang, {user['nama']}!").classes(
+                    "text-2xl font-extrabold tracking-tight text-white"
+                )
+                ui.label(
+                    "Selamat bekerja! Semoga hari Anda lancar, produktif, dan penuh semangat."
+                ).classes("text-sm text-blue-100")
+
+            def open_edit_my_name():
+                with ui.dialog() as ndlg, ui.card().classes("p-5 w-96"):
+                    ui.label("Ubah Nama Sapaan Operator").classes("text-base font-bold text-slate-800")
+                    ui.label(
+                        f"Username login tetap '{user['username']}', hanya nama tampilan sapaan yang berubah."
+                    ).classes("text-xs text-slate-500 mb-2")
+                    nama_in = ui.input("Nama Operator / Nama Tampilan", value=user["nama"]).classes("w-full").props(
+                        "outlined dense autofocus"
+                    )
+
+                    def simpan_nama():
+                        updated, msg = services.ubah_nama_user(user, user["id"], nama_in.value or "")
+                        ui.notify(msg, type="positive" if updated else "negative")
+                        if updated:
+                            user["nama"] = updated.nama_lengkap
+                            stored = app.storage.user.get("user")
+                            if isinstance(stored, dict):
+                                stored["nama"] = updated.nama_lengkap
+                                app.storage.user["user"] = stored
+                            ndlg.close()
+                            ui.navigate.to("/")
+
+                    with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                        ui.button("Batal", on_click=ndlg.close).props("flat")
+                        ui.button("Simpan Nama", icon="save", on_click=simpan_nama).props("color=primary")
+                ndlg.open()
+
+            ui.button("Ubah Nama", icon="edit", on_click=open_edit_my_name).props(
+                "flat dense size=sm color=white"
+            ).classes("bg-white/10 hover:bg-white/20 px-3 py-1 rounded-lg")
 
     with Session(models.engine) as session:
         all_po = session.exec(select(JobOrder)).all()
         open_sq = session.exec(select(SalesQuotation).where(SalesQuotation.status == "Open")).all()
 
-    today = date.today()
     aktif = [p for p in all_po if p.open_qty > 0]
     selesai = [p for p in all_po if p.open_qty == 0]
     overdue = [p for p in aktif if p.deadline < today]
@@ -3157,6 +3236,38 @@ def tampil_modul_owner(user: dict, refresh_fn):
         ]
         user_rows = [{"username": u.username, "nama_lengkap": u.nama_lengkap, "role": u.role.upper()} for u in users]
         ui.table(columns=user_cols, rows=user_rows, row_key="username").classes("w-full mt-3")
+
+        ui.label("Ubah Nama Tampilan / Operator Akun").classes("font-semibold text-sm text-slate-700 mt-4 mb-2")
+        for u_item in users:
+            with ui.row().classes("w-full items-center justify-between bg-slate-50 px-3 py-2 rounded mb-1 flex-wrap gap-2"):
+                ui.label(f"{u_item.username} ({u_item.role.upper()}) — {u_item.nama_lengkap}").classes("text-sm")
+
+                def open_rename_user(target_u=u_item):
+                    with ui.dialog() as udlg, ui.card().classes("p-5 w-96"):
+                        ui.label(f"Ubah Nama Operator: {target_u.username}").classes("font-bold text-base")
+                        n_edit = ui.input("Nama Lengkap / Operator", value=target_u.nama_lengkap).classes("w-full mt-2").props(
+                            "outlined dense autofocus"
+                        )
+
+                        def do_rename():
+                            upd, msg = services.ubah_nama_user(user, target_u.id, n_edit.value or "")
+                            ui.notify(msg, type="positive" if upd else "negative")
+                            if upd:
+                                if target_u.id == user.get("id"):
+                                    user["nama"] = upd.nama_lengkap
+                                    stored = app.storage.user.get("user")
+                                    if isinstance(stored, dict):
+                                        stored["nama"] = upd.nama_lengkap
+                                        app.storage.user["user"] = stored
+                                udlg.close()
+                                refresh_fn("owner_report")
+
+                        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                            ui.button("Batal", on_click=udlg.close).props("flat")
+                            ui.button("Simpan", icon="save", on_click=do_rename).props("color=primary")
+                    udlg.open()
+
+                ui.button("Edit Nama", icon="edit", on_click=open_rename_user).props("size=xs outline color=primary")
 
     # Audit Trail (Searchable & Paginated)
     ui.label("Audit Trail (200 Aktivitas Terbaru)").classes("font-bold mt-6 mb-2")

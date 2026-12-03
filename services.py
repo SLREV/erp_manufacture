@@ -176,6 +176,34 @@ def buat_user(
             return None, f"Username '{clean_username}' sudah terdaftar."
 
 
+def ubah_nama_user(actor: dict, target_user_id: int, nama_baru: str) -> tuple[Optional[User], str]:
+    """Ubah nama lengkap / nama sapaan operator (pemilik akun sendiri atau Owner)."""
+    if not actor or not actor.get("username"):
+        return None, "Sesi pengguna tidak valid."
+
+    clean_nama = (nama_baru or "").strip()
+    if len(clean_nama) < 2 or len(clean_nama) > 80:
+        return None, "Nama tampilan harus antara 2 hingga 80 karakter."
+
+    with Session(models.engine) as session:
+        target = session.get(User, target_user_id)
+        if not target:
+            return None, "Data pengguna tidak ditemukan."
+        is_self = actor.get("id") == target.id or actor.get("username") == target.username
+        if not is_self and not _has_role(actor, ("owner",)):
+            return None, "Akses ditolak: hanya Owner atau pemilik akun yang dapat mengubah nama."
+        nama_lama = target.nama_lengkap
+        target.nama_lengkap = clean_nama
+        catat_log(
+            session,
+            actor,
+            f"Mengubah nama tampilan user '{target.username}' dari '{nama_lama}' menjadi '{clean_nama}'",
+        )
+        session.commit()
+        session.refresh(target)
+        return target, f"Nama tampilan berhasil diubah menjadi '{clean_nama}'!"
+
+
 # --- PROFIL PERUSAHAAN & LOGO KOP SURAT PDF ---
 def get_company_profile() -> CompanyProfile:
     """Ambil profil perusahaan aktif (otomatis buat default bila belum ada)."""
