@@ -370,8 +370,8 @@ def tampil_dashboard(role: str, user: dict, refresh_fn=None):
     sapaan, ikon_waktu = _sapaan_waktu_id()
 
     with ui.card().classes(
-        "w-full p-5 mb-5 rounded-xl shadow-md border-0 text-white"
-    ).style("background: linear-gradient(135deg, #1e293b 0%, #1d4ed8 60%, #0f172a 100%);"):
+        "w-full p-1 mb-3 rounded-xl shadow-md border-0 text-white"
+    ).style("background: linear-gradient(135deg, #6D7D8F 1%, #6EFB3F 100%, #0f172a 100%);"):
         with ui.row().classes("w-full justify-between items-start flex-wrap gap-3"):
             with ui.column().classes("gap-1"):
                 with ui.row().classes("items-center gap-2"):
@@ -413,9 +413,9 @@ def tampil_dashboard(role: str, user: dict, refresh_fn=None):
                         ui.button("Simpan Nama", icon="save", on_click=simpan_nama).props("color=primary")
                 ndlg.open()
 
-            ui.button("Ubah Nama", icon="edit", on_click=open_edit_my_name).props(
+            #ui.button("Ubah Nama", icon="edit", on_click=open_edit_my_name).props(
                 "flat dense size=sm color=white"
-            ).classes("bg-white/10 hover:bg-white/20 px-3 py-1 rounded-lg")
+            #).classes("bg-white/10 hover:bg-white/20 px-3 py-1 rounded-lg")
 
     with Session(models.engine) as session:
         all_po = session.exec(select(JobOrder)).all()
