@@ -17,6 +17,7 @@ DEFAULT_COMPANY_ADDRESS = (
     "RT.003/RW.010, BEKASI SELATAN, KOTA BEKASI, JAWA BARAT 17147"
 )
 DEFAULT_LOGO_ASSET = "logo_manna.png"
+DEFAULT_LOGIN_BG_ASSET = "login_bg.png"
 
 
 # --- Konfigurasi Direktori Data (Lintas Platform & Ramah PyInstaller) ---

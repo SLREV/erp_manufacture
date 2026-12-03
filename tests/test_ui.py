@@ -92,7 +92,11 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
                     elif lbl == "Password":
                         inp.set_value(password_val)
 
-            # 1) Unauthenticated visit to / redirects to /login showing PT MANNA branding
+            # 1) Unauthenticated visit to / redirects to /login showing PT MANNA branding + login background endpoint
+            bg_resp = await user.http_client.get("/login-bg")
+            assert bg_resp.status_code == 200
+            assert bg_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
             await user.open("/")
             await user.should_see("PT MANNA ENGINEERING TEKNIK INDONESIA")
 
