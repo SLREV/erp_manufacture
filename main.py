@@ -2111,88 +2111,282 @@ def tampil_modul_akuntansi_global(user: dict, refresh_fn):
     render_body()
 
 
-# --- 5. MODUL PPIC (TANPA HARGA JUAL + BISA LIHAT GAMBAR KERJA) ---
+# --- 5. MODUL PPIC (PROGRESS SCHEDULE PER CUSTOMER + EXPORT PDF A4 LANDSCAPE + GAMBAR KERJA) ---
 def tampil_modul_ppic(user: dict, refresh_fn):
-    ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-2")
-    ui.label("Menampilkan daftar PO aktif beserta gambar kerja (tanpa informasi harga jual).").classes("text-xs text-gray-500 mb-4")
-
-    with Session(models.engine) as session:
-        schedules = session.exec(
-            select(JobOrder).where(JobOrder.open_qty > 0).order_by(JobOrder.deadline.asc())
-        ).all()
-
-    cols = [
-        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
-        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
-        {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
-        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
-        {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
-        {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
-        {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
-        {"name": "hpp_aktual", "label": "HPP Aktual Tercatat", "field": "hpp_aktual", "align": "right"},
-    ]
-    rows = [
-        {
-            "no_po": s.no_po,
-            "nama_klien": s.nama_klien,
-            "deskripsi_jasa": s.deskripsi_jasa,
-            "spesifikasi_produk": s.spesifikasi_produk or "-",
-            "sisa": f"{s.open_qty} / {s.qty_order}",
-            "deadline": s.deadline.strftime("%d-%m-%Y"),
-            "stage_ppic": s.stage_ppic,
-            "hpp_aktual": f"Rp {s.hpp_aktual:,.0f}",
-        }
-        for s in schedules
-    ]
-
-    search_ppic = ui.input("Cari No. PO / Item / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
-    tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
-    search_ppic.bind_value_to(tbl_ppic, "filter")
+    ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-1")
+    ui.label(
+        "PO dikelompokkan otomatis per Customer dari data PO Masuk (Staf 2), tanpa informasi harga jual. "
+        "Isi manual Re Schedule, Persentase Progres (%), dan Keterangan lalu Export PDF A4 Landscape."
+    ).classes("text-xs text-gray-500 mb-3")
 
     today = date.today()
-    for s in schedules:
-        is_overdue = s.deadline < today
-        border_cls = "border-rose-600" if is_overdue else "border-amber-500"
-        s_items = services.get_job_order_items(s)
-        with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
-            with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
-                with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
-                    ui.label(
-                        f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
-                    ).classes("font-semibold text-sm")
-                    dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
-                    ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
-                    _render_po_items_preview(s_items, show_prices=False)
+    default_tgl_lap = f"{today.day:02d} {pdf_gen._BULAN_ID[today.month]} {today.year}"
 
-                with ui.row().classes("items-center gap-2 flex-wrap"):
-                    gambar_fname = services.cari_gambar_kerja(s)
-                    if gambar_fname:
-                        img_url = f"/uploads/{gambar_fname}"
-                        ui.button(
-                            "Gambar Kerja",
-                            icon="image",
-                            on_click=lambda u=img_url, title=s.no_po: _open_image_dialog(u, title),
-                        ).props("size=sm color=indigo")
+    with ui.tabs().classes("w-full") as ppic_tabs:
+        tab_sched = ui.tab("Progress Schedule per Customer (PDF A4 Landscape)", icon="table_chart")
+        tab_stage = ui.tab("Update Tahap Produksi, Gambar Kerja & HPP", icon="engineering")
 
-                    stage_sel = ui.select(
-                        list(VALID_PPIC_STAGES),
-                        value=s.stage_ppic if s.stage_ppic in VALID_PPIC_STAGES else VALID_PPIC_STAGES[0],
-                        label="Tahap",
-                    ).classes("w-36").props("dense outlined")
-                    hpp_in = ui.number("Tambah Biaya HPP (Rp)", value=0, min=0).classes("w-44").props("dense outlined")
+    with ui.tab_panels(ppic_tabs, value=tab_sched).classes("w-full bg-transparent p-0"):
+        # --- TAB 1: PROGRESS SCHEDULE PER CUSTOMER ---
+        with ui.tab_panel(tab_sched).classes("p-0 pt-3"):
+            state_ppic = {"customer": "Semua Customer", "include_selesai": False}
 
-                    def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in):
-                        updated, msg = services.update_progress_ppic(
-                            user,
-                            item.id,
-                            stg.value,
-                            hpp.value if hpp.value is not None else 0.0,
-                        )
-                        ui.notify(msg, type="positive" if updated else "negative")
-                        if updated:
-                            refresh_fn("ppic_schedule")
+            with ui.expansion("Pengaturan Tanggal & Penandatangan PDF Schedule", icon="edit_note", value=False).classes(
+                "w-full bg-white shadow mb-3"
+            ):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    tgl_lap_in = ui.input("Tanggal Laporan PDF", value=default_tgl_lap).classes("w-52").props("outlined dense")
+                    ttd_gm_in = ui.input("GM. Engineering", value="Y.Susanto Dwi W").classes("w-52").props("outlined dense")
+                    ttd_ppic_in = ui.input("Engineering & PPIC", value="Anjar.S").classes("w-52").props("outlined dense")
+                    ttd_qa_in = ui.input("Quality assurance", value="Yudiamoko").classes("w-52").props("outlined dense")
 
-                    ui.button("Simpan", icon="save", on_click=simpan_ppic).props("size=sm color=primary")
+            filter_row = ui.row().classes("w-full items-center gap-3 mb-3 flex-wrap")
+            sched_container = ui.column().classes("w-full gap-4")
+
+            def render_schedule_groups():
+                grouped = services.daftar_schedule_per_customer(include_selesai=state_ppic["include_selesai"])
+                cust_options = ["Semua Customer"] + list(grouped.keys())
+                if state_ppic["customer"] not in cust_options:
+                    state_ppic["customer"] = "Semua Customer"
+
+                filter_row.clear()
+                with filter_row:
+                    cust_sel = ui.select(
+                        options=cust_options,
+                        value=state_ppic["customer"],
+                        label="Filter Customer / Perusahaan",
+                    ).classes("w-80").props("outlined dense")
+
+                    def on_cust_change(e):
+                        state_ppic["customer"] = e.value or "Semua Customer"
+                        render_schedule_groups()
+
+                    cust_sel.on_value_change(on_cust_change)
+
+                    inc_cb = ui.checkbox("Tampilkan juga PO Selesai", value=state_ppic["include_selesai"])
+
+                    def on_inc_change(e):
+                        state_ppic["include_selesai"] = bool(e.value)
+                        render_schedule_groups()
+
+                    inc_cb.on_value_change(on_inc_change)
+
+                sched_container.clear()
+                with sched_container:
+                    if not grouped:
+                        ui.label(
+                            "Belum ada PO aktif dari Staf 2. Centang 'Tampilkan juga PO Selesai' atau tunggu input PO Masuk."
+                        ).classes("text-sm text-gray-500 p-4 bg-white rounded shadow")
+                        return
+
+                    target_customers = (
+                        list(grouped.keys())
+                        if state_ppic["customer"] == "Semua Customer"
+                        else [state_ppic["customer"]]
+                    )
+
+                    for cust_name in target_customers:
+                        cust_orders = grouped.get(cust_name, [])
+                        if not cust_orders:
+                            continue
+
+                        total_items_cust = sum(len(services.get_job_order_items(o)) for o in cust_orders)
+                        # Simpan referensi input manual per PO untuk customer ini: {po_id: [(re_in, pct_in, ket_in), ...]}
+                        po_input_refs: dict[int, list[tuple]] = {}
+
+                        with ui.card().classes("w-full p-4 shadow border-t-4 border-emerald-700"):
+                            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-3"):
+                                with ui.column().classes("gap-0"):
+                                    ui.label(cust_name.upper()).classes("text-base font-bold text-slate-800")
+                                    ui.label(
+                                        f"SCHEDULE PROCESS PRODUCTION AND DELIVERY TIME — {len(cust_orders)} PO ({total_items_cust} item)"
+                                    ).classes("text-xs text-emerald-700 font-semibold")
+
+                                with ui.row().classes("gap-2 flex-wrap"):
+                                    def _save_customer_inputs(refs=po_input_refs, orders_ref=cust_orders) -> tuple[bool, list]:
+                                        saved_orders = []
+                                        for jo_obj in orders_ref:
+                                            ctrl_list = refs.get(jo_obj.id, [])
+                                            updates = [
+                                                {
+                                                    "re_schedule": r_in.value or "",
+                                                    "progress_persen": p_in.value,
+                                                    "keterangan": k_in.value or "",
+                                                }
+                                                for (r_in, p_in, k_in) in ctrl_list
+                                            ]
+                                            upd_jo, msg = services.update_ppic_item_progress(user, jo_obj.id, updates)
+                                            if not upd_jo:
+                                                ui.notify(msg, type="negative")
+                                                return False, []
+                                            saved_orders.append(upd_jo)
+                                        return True, saved_orders
+
+                                    def klik_simpan_cust(fn=_save_customer_inputs, cname=cust_name):
+                                        ok, _ = fn()
+                                        if ok:
+                                            ui.notify(f"Progres schedule '{cname}' tersimpan!", type="positive")
+
+                                    def klik_export_pdf(fn=_save_customer_inputs, cname=cust_name):
+                                        ok, fresh_orders = fn()
+                                        if not ok:
+                                            return
+                                        pdf_bytes = pdf_gen.generate_ppic_progress_schedule_pdf(
+                                            nama_customer=cname,
+                                            job_orders=fresh_orders,
+                                            tanggal_laporan=tgl_lap_in.value or default_tgl_lap,
+                                            ttd_gm=ttd_gm_in.value or "Y.Susanto Dwi W",
+                                            ttd_ppic=ttd_ppic_in.value or "Anjar.S",
+                                            ttd_qa=ttd_qa_in.value or "Yudiamoko",
+                                        )
+                                        safe_c = services.sanitize_filename_stem(cname)
+                                        ui.download(pdf_bytes, f"PROGRESS_{safe_c}_{today.strftime('%Y%m%d')}.pdf")
+                                        ui.notify(f"PDF Progress Schedule '{cname}' (A4 Landscape) berhasil diunduh!", type="positive")
+
+                                    ui.button("Simpan Progres", icon="save", color="primary", on_click=klik_simpan_cust).props("size=sm")
+                                    ui.button(
+                                        "Export PDF A4 Landscape",
+                                        icon="picture_as_pdf",
+                                        color="green",
+                                        on_click=klik_export_pdf,
+                                    ).props("size=sm")
+
+                            # Header kolom tabel schedule
+                            with ui.row().classes(
+                                "w-full items-center bg-emerald-100 text-slate-800 font-bold text-xs px-2 py-1.5 rounded-t border border-slate-300 flex-nowrap overflow-x-auto gap-2"
+                            ):
+                                ui.label("NO").classes("w-8 text-center shrink-0")
+                                ui.label("DATE OF PO").classes("w-24 text-center shrink-0")
+                                ui.label("PURCHASE ORDER").classes("w-32 text-center shrink-0")
+                                ui.label("ITEM NAME & SPESIFIKASI").classes("flex-1 min-w-[200px]")
+                                ui.label("QTY").classes("w-20 text-center shrink-0")
+                                ui.label("SCHEDULE").classes("w-24 text-center shrink-0")
+                                ui.label("RE SCHEDULE (Manual)").classes("w-32 text-center shrink-0")
+                                ui.label("PROGRES %").classes("w-24 text-center shrink-0")
+                                ui.label("KETERANGAN (Manual)").classes("w-48 shrink-0")
+
+                            # Baris PO & Item
+                            for po_idx, jo in enumerate(cust_orders, start=1):
+                                jo_items = services.get_job_order_items(jo)
+                                po_ctrls = []
+                                for item_i, it in enumerate(jo_items):
+                                    is_first = item_i == 0
+                                    spec_txt = f" — {it['spesifikasi']}" if it.get("spesifikasi") else ""
+                                    sat_txt = (it.get("satuan", "pcs") or "pcs").upper()
+                                    bg_row = "bg-white" if (po_idx % 2 == 1) else "bg-slate-50"
+
+                                    with ui.row().classes(
+                                        f"w-full items-center {bg_row} text-xs px-2 py-1.5 border-x border-b border-slate-300 flex-nowrap overflow-x-auto gap-2"
+                                    ):
+                                        ui.label(str(po_idx) if is_first else "").classes("w-8 text-center font-semibold shrink-0")
+                                        ui.label(
+                                            pdf_gen._fmt_schedule_date(jo.tanggal_po) if is_first else ""
+                                        ).classes("w-24 text-center shrink-0")
+                                        ui.label(jo.no_po if is_first else "").classes("w-32 text-center font-semibold shrink-0")
+                                        ui.label(f"{it['nama_item']}{spec_txt}").classes("flex-1 min-w-[200px]")
+                                        ui.label(f"{it['qty']} {sat_txt}").classes("w-20 text-center shrink-0")
+                                        ui.label(pdf_gen._fmt_schedule_date(jo.deadline)).classes("w-24 text-center shrink-0")
+
+                                        re_in = ui.input(
+                                            placeholder="mis. 11-Dec-26",
+                                            value=it.get("re_schedule", ""),
+                                        ).classes("w-32 shrink-0").props("outlined dense bg-color=white")
+                                        pct_in = ui.number(
+                                            placeholder="0-100",
+                                            value=it.get("progress_persen", None),
+                                            min=0,
+                                            max=100,
+                                            suffix="%",
+                                            format="%.0f",
+                                        ).classes("w-24 shrink-0").props("outlined dense bg-color=white")
+                                        ket_in = ui.input(
+                                            placeholder="Keterangan...",
+                                            value=it.get("keterangan", ""),
+                                        ).classes("w-48 shrink-0").props("outlined dense bg-color=white")
+                                        po_ctrls.append((re_in, pct_in, ket_in))
+
+                                po_input_refs[jo.id] = po_ctrls
+
+            render_schedule_groups()
+
+        # --- TAB 2: UPDATE TAHAP PRODUKSI, GAMBAR KERJA & HPP ---
+        with ui.tab_panel(tab_stage).classes("p-0 pt-3"):
+            with Session(models.engine) as session:
+                schedules = session.exec(
+                    select(JobOrder).where(JobOrder.open_qty > 0).order_by(JobOrder.deadline.asc())
+                ).all()
+
+            cols = [
+                {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+                {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+                {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
+                {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
+                {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
+                {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
+                {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
+                {"name": "hpp_aktual", "label": "HPP Aktual Tercatat", "field": "hpp_aktual", "align": "right"},
+            ]
+            rows = [
+                {
+                    "no_po": s.no_po,
+                    "nama_klien": s.nama_klien,
+                    "deskripsi_jasa": s.deskripsi_jasa,
+                    "spesifikasi_produk": s.spesifikasi_produk or "-",
+                    "sisa": f"{s.open_qty} / {s.qty_order}",
+                    "deadline": s.deadline.strftime("%d-%m-%Y"),
+                    "stage_ppic": s.stage_ppic,
+                    "hpp_aktual": f"Rp {s.hpp_aktual:,.0f}",
+                }
+                for s in schedules
+            ]
+
+            search_ppic = ui.input("Cari No. PO / Item / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
+            tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
+            search_ppic.bind_value_to(tbl_ppic, "filter")
+
+            for s in schedules:
+                is_overdue = s.deadline < today
+                border_cls = "border-rose-600" if is_overdue else "border-amber-500"
+                s_items = services.get_job_order_items(s)
+                with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
+                    with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                        with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
+                            ui.label(
+                                f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
+                            ).classes("font-semibold text-sm")
+                            dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
+                            ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
+                            _render_po_items_preview(s_items, show_prices=False)
+
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            gambar_fname = services.cari_gambar_kerja(s)
+                            if gambar_fname:
+                                img_url = f"/uploads/{gambar_fname}"
+                                ui.button(
+                                    "Gambar Kerja",
+                                    icon="image",
+                                    on_click=lambda u=img_url, title=s.no_po: _open_image_dialog(u, title),
+                                ).props("size=sm color=indigo")
+
+                            stage_sel = ui.select(
+                                list(VALID_PPIC_STAGES),
+                                value=s.stage_ppic if s.stage_ppic in VALID_PPIC_STAGES else VALID_PPIC_STAGES[0],
+                                label="Tahap",
+                            ).classes("w-36").props("dense outlined")
+                            hpp_in = ui.number("Tambah Biaya HPP (Rp)", value=0, min=0).classes("w-44").props("dense outlined")
+
+                            def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in):
+                                updated, msg = services.update_progress_ppic(
+                                    user,
+                                    item.id,
+                                    stg.value,
+                                    hpp.value if hpp.value is not None else 0.0,
+                                )
+                                ui.notify(msg, type="positive" if updated else "negative")
+                                if updated:
+                                    refresh_fn("ppic_schedule")
+
+                            ui.button("Simpan", icon="save", on_click=simpan_ppic).props("size=sm color=primary")
 
 
 # --- 6. MODUL OWNER: LABA/RUGI, EXPORT EXCEL, USER & AUDIT LOG ---

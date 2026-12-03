@@ -930,3 +930,190 @@ def generate_invoice_preprinted_pdf(
     pdf.multi_cell(67.5, 2.9, _safe_text(terbilang_rupiah(total_akhir)), border=0, align="L")
 
     return bytes(pdf.output())
+
+
+# ==============================================================================
+# LAPORAN PROGRESS SCHEDULE PPIC / ENGINEERING PER CUSTOMER (A4 LANDSCAPE)
+# ==============================================================================
+_BULAN_EN_SHORT = ("", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _fmt_schedule_date(value) -> str:
+    """Format tanggal gaya schedule pabrik: DD-Mon-YY (contoh: 17-Nov-26)."""
+    if isinstance(value, date):
+        return f"{value.day:02d}-{_BULAN_EN_SHORT[value.month]}-{value.strftime('%y')}"
+    raw = str(value or "").strip()
+    if not raw or raw == "-":
+        return "-"
+    try:
+        parsed = date.fromisoformat(raw)
+        return f"{parsed.day:02d}-{_BULAN_EN_SHORT[parsed.month]}-{parsed.strftime('%y')}"
+    except ValueError:
+        return _safe_text(raw)
+
+
+def generate_ppic_progress_schedule_pdf(
+    nama_customer: str,
+    job_orders: list,
+    tanggal_laporan: Optional[str] = None,
+    ttd_gm: str = "Y.Susanto Dwi W",
+    ttd_ppic: str = "Anjar.S",
+    ttd_qa: str = "Yudiamoko",
+    company: Optional[models.CompanyProfile] = None,
+) -> bytes:
+    """Export Progress Schedule PPIC per Customer ke PDF A4 Landscape (297x210 mm)."""
+    profile = _resolve_company(company)
+    pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_margins(10.0, 10.0, 10.0)
+    pdf.set_auto_page_break(auto=False)
+
+    # Lebar total tabel = 277 mm (A4 Landscape 297mm - 10mm kiri - 10mm kanan)
+    col_defs = [
+        ("NO", 10.0, "C"),
+        ("DATE OF PO", 22.0, "C"),
+        ("PURCHASE ORDER", 28.0, "C"),
+        ("ITEM NAME", 82.0, "L"),
+        ("QTY", 22.0, "C"),
+        ("SCHEDULE", 23.0, "C"),
+        ("RE SCHEDULE", 25.0, "C"),
+        ("100%", 16.0, "C"),
+        ("KETERANGAN", 49.0, "L"),
+    ]
+    total_w = sum(w for _, w, _ in col_defs)  # 277.0 mm
+
+    def _draw_page_header():
+        pdf.add_page()
+        # Kotak Header Utama (matching format factory schedule PT MANNA)
+        box_x, box_y = 10.0, 10.0
+        box_h = 19.5
+        pdf.set_draw_color(30, 41, 59)
+        pdf.set_line_width(0.35)
+        pdf.rect(box_x, box_y, total_w, box_h)
+
+        # Baris 1: Nama Perusahaan (Merah tegas)
+        pdf.set_xy(box_x, box_y + 1.5)
+        pdf.set_font("Times", "B", 14)
+        pdf.set_text_color(190, 24, 24)
+        pdf.cell(total_w, 6.0, _safe_text(profile.nama_perusahaan), border=0, align="C")
+
+        # Baris 2: Subjudul Schedule (Hijau/Teal tegas)
+        pdf.set_xy(box_x, box_y + 7.5)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(15, 118, 110)
+        pdf.cell(total_w, 5.2, "SCHEDULE PROCESS PRODUCTION AND DELIVERY TIME", border=0, align="C")
+
+        # Baris 3: Nama Customer / Perusahaan
+        pdf.set_xy(box_x, box_y + 13.0)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(total_w, 5.5, _safe_text(nama_customer.upper()), border=0, align="C")
+
+        # Baris Header Tabel (fill hijau muda lembut seperti contoh pabrik)
+        pdf.set_xy(box_x, box_y + box_h)
+        pdf.set_fill_color(220, 232, 216)
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("Helvetica", "B", 8.2)
+        pdf.set_line_width(0.25)
+        for label, w, _ in col_defs:
+            pdf.cell(w, 7.0, _safe_text(label), border=1, align="C", fill=True)
+        pdf.set_xy(box_x, box_y + box_h + 7.0)
+
+    _draw_page_header()
+
+    # Bangun seluruh baris item dari PO Masuk milik customer ini
+    data_rows: list[list[str]] = []
+    for po_idx, jo in enumerate(job_orders, start=1):
+        items = services.get_job_order_items(jo)
+        for item_i, it in enumerate(items):
+            is_first = item_i == 0
+            no_txt = str(po_idx) if is_first else ""
+            date_txt = _fmt_schedule_date(getattr(jo, "tanggal_po", date.today())) if is_first else ""
+            po_txt = jo.no_po if is_first else ""
+
+            nama_item = it["nama_item"]
+            spec = (it.get("spesifikasi", "") or "").strip()
+            item_name_txt = f"{nama_item} - {spec}" if spec else nama_item
+
+            sat = (it.get("satuan", "pcs") or "pcs").upper()
+            qty_txt = f"{it['qty']} {sat}"
+            sched_txt = _fmt_schedule_date(getattr(jo, "deadline", ""))
+            resched_raw = (it.get("re_schedule", "") or "").strip()
+            resched_txt = _fmt_schedule_date(resched_raw) if resched_raw else "-"
+            pct_val = it.get("progress_persen", None)
+            pct_txt = f"{int(pct_val)}%" if pct_val not in (None, "") else "-"
+            ket_txt = (it.get("keterangan", "") or "").strip()
+
+            data_rows.append([no_txt, date_txt, po_txt, item_name_txt, qty_txt, sched_txt, resched_txt, pct_txt, ket_txt])
+
+    # Render baris data (otomatis word-wrap & page break rapi, menyisakan ruang untuk blok tanda tangan)
+    footer_reserve_y = 172.0
+    line_h = 4.6
+    min_row_h = 5.6
+    pdf.set_font("Helvetica", "", 8.0)
+    pdf.set_text_color(15, 23, 42)
+
+    rendered_rows_on_last_page = 0
+    for row_vals in data_rows:
+        col_specs = [
+            (col_defs[i][1], row_vals[i], col_defs[i][2])
+            for i in range(len(col_defs))
+        ]
+        # Hitung tinggi baris
+        max_lines = 1
+        for w, txt, align in col_specs:
+            lines = pdf.multi_cell(w, line_h, _safe_text(txt) or " ", border=0, align=align, dry_run=True, output="LINES")
+            max_lines = max(max_lines, len(lines) if lines else 1)
+        row_h = max(min_row_h, max_lines * line_h)
+
+        if pdf.get_y() + row_h > footer_reserve_y:
+            _draw_page_header()
+            pdf.set_font("Helvetica", "", 8.0)
+            rendered_rows_on_last_page = 0
+
+        x_start = 10.0
+        y_start = pdf.get_y()
+        x_curr = x_start
+        for w, txt, align in col_specs:
+            pdf.rect(x_curr, y_start, w, row_h)
+            pdf.set_xy(x_curr, y_start + (0.5 if max_lines == 1 else 0.0))
+            pdf.multi_cell(w, line_h, _safe_text(txt), border=0, align=align)
+            x_curr += w
+        pdf.set_xy(x_start, y_start + row_h)
+        rendered_rows_on_last_page += 1
+
+    # Tambahkan baris kosong secukupnya agar tampilan jadwal pabrik rapi hingga mendekati footer
+    while pdf.get_y() + min_row_h <= 168.0:
+        y_curr = pdf.get_y()
+        x_curr = 10.0
+        for _, w, _ in col_defs:
+            pdf.rect(x_curr, y_curr, w, min_row_h)
+            x_curr += w
+        pdf.set_xy(10.0, y_curr + min_row_h)
+
+    # Blok Tanda Tangan di kanan bawah (persis layout PT MANNA)
+    today = date.today()
+    tgl_str = (tanggal_laporan or "").strip() or f"{today.day:02d} {_BULAN_ID[today.month]} {today.year}"
+    sig_y = max(pdf.get_y() + 6.0, 174.0)
+    sig_w1, sig_w2, sig_w3 = 48.0, 56.0, 68.0
+    sig_x = 10.0 + total_w - (sig_w1 + sig_w2 + sig_w3)
+
+    # Baris tanggal di atas kolom kanan
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_xy(sig_x + sig_w1 + sig_w2, sig_y)
+    pdf.cell(sig_w3, 5.5, _safe_text(tgl_str), border=1, align="L")
+
+    # Baris nama penandatangan
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_xy(sig_x, sig_y + 5.5)
+    pdf.cell(sig_w1, 6.0, _safe_text(ttd_gm or "Y.Susanto Dwi W"), border=1, align="C")
+    pdf.cell(sig_w2, 6.0, _safe_text(ttd_ppic or "Anjar.S"), border=1, align="C")
+    pdf.cell(sig_w3, 6.0, _safe_text(ttd_qa or "Yudiamoko"), border=1, align="C")
+
+    # Baris jabatan
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.set_xy(sig_x, sig_y + 11.5)
+    pdf.cell(sig_w1, 6.0, "GM. Engineering", border=1, align="C")
+    pdf.cell(sig_w2, 6.0, "Engineering & PPIC", border=1, align="C")
+    pdf.cell(sig_w3, 6.0, "Quality assurance", border=1, align="C")
+
+    return bytes(pdf.output())

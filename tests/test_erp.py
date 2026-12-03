@@ -1004,3 +1004,72 @@ def test_preprinted_forms_terbilang_and_calibration(erp_env):
         assert pdf_b.startswith(b"%PDF-")
         # Text-only pre-printed overlay PDFs stay ultra-lightweight (< 10 KB, no embedded logo raster!)
         assert 500 < len(pdf_b) < 10_000
+
+
+# --- 12. PPIC PROGRESS SCHEDULE PER CUSTOMER & EXPORT PDF A4 LANDSCAPE ---
+def test_ppic_progress_schedule_per_customer_and_pdf(erp_env):
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # Staf 2 inputs multi-item POs across two customers
+    jo_a, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO 00356",
+            "nama_klien": "PT. ELANGPERDANA TYRE INDUSTRI",
+            "deadline": "2026-08-21",
+            "items": [
+                {"nama_item": "SPACER DRUM R17 JYE W 110", "spesifikasi": "SUS304", "qty": 1, "satuan": "set", "harga_satuan": 5_000_000},
+                {"nama_item": "SPACER DRUM R16 JYE W 80", "spesifikasi": "SUS304", "qty": 1, "satuan": "set", "harga_satuan": 4_500_000},
+            ],
+        },
+    )
+    jo_b, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO 00999",
+            "nama_klien": "PT. ABADI MOTOR",
+            "deadline": "2026-12-20",
+            "items": [
+                {"nama_item": "SHAFT DRIVE", "spesifikasi": "S45C", "qty": 4, "satuan": "pcs", "harga_satuan": 750_000},
+            ],
+        },
+    )
+    assert jo_a is not None and jo_b is not None
+
+    # Staf 1 cannot update PPIC item progress; invalid percentage (>100) rejected
+    denied, _ = services.update_ppic_item_progress(staf1, jo_a.id, [{"re_schedule": "11-Dec-26", "progress_persen": 60, "keterangan": "OK"}])
+    assert denied is None
+    bad_pct, _ = services.update_ppic_item_progress(ppic, jo_a.id, [{"re_schedule": "11-Dec-26", "progress_persen": 150, "keterangan": "X"}])
+    assert bad_pct is None
+
+    # PPIC fills Re Schedule, %, and Keterangan per item without changing selling prices!
+    upd, msg = services.update_ppic_item_progress(
+        ppic,
+        jo_a.id,
+        [
+            {"re_schedule": "11-Dec-26", "progress_persen": 60, "keterangan": "Welding selesai"},
+            {"re_schedule": "17-Dec-26", "progress_persen": 50, "keterangan": "Finishing CNC"},
+        ],
+    )
+    assert upd is not None, msg
+    assert upd.total_nilai_po == 9_500_000.0  # Selling price untouched!
+    items_after = services.get_job_order_items(upd)
+    assert items_after[0]["re_schedule"] == "11-Dec-26"
+    assert items_after[0]["progress_persen"] == 60
+    assert items_after[0]["keterangan"] == "Welding selesai"
+    assert items_after[1]["progress_persen"] == 50
+
+    # Grouped by customer alphabetically
+    grouped = services.daftar_schedule_per_customer()
+    assert list(grouped.keys()) == ["PT. ABADI MOTOR", "PT. ELANGPERDANA TYRE INDUSTRI"]
+
+    # Export A4 Landscape PDF for customer
+    sched_pdf = pdf_gen.generate_ppic_progress_schedule_pdf(
+        "PT. ELANGPERDANA TYRE INDUSTRI",
+        grouped["PT. ELANGPERDANA TYRE INDUSTRI"],
+        tanggal_laporan="27 November 2026",
+    )
+    assert sched_pdf.startswith(b"%PDF-")
+    assert len(sched_pdf) > 1_500

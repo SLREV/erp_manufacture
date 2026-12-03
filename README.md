@@ -58,6 +58,7 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - Konsolidasi seluruh catatan Kas Harian Staf 1, input **Jurnal Akuntansi Global**, antrean **Verifikasi / Rekonsiliasi** kas harian, pemisahan saldo **Tunai vs Transfer Bank**, **Rekap per Kategori**, **Monitoring Piutang PO (AR)**, HPP Aktual, dan Pajak PPh 21 dengan filter periode (`Semua` atau `YYYY-MM`).
   - **Export Excel Akuntansi Global (`.xlsx`)** 5 sheet dan **Cetak PDF Laporan Akuntansi Global** dengan Kop Surat + Logo perusahaan.
 - **Schedule PPIC & Engineering**:
+  - **Progress Schedule per Customer (PDF A4 Landscape)**: Data PO Masuk dari Staf 2 otomatis dikelompokkan per nama customer/perusahaan (mendukung multi-item PO). PPIC/Engineering dapat mengisi manual kolom **RE SCHEDULE**, **PROGRES (%)**, dan **KETERANGAN** per item, lalu mengekspor laporan **PDF A4 Landscape** (lengkap dengan header perusahaan & blok tanda tangan `GM. Engineering`, `Engineering & PPIC`, `Quality assurance`).
   - Melihat jadwal aktif, peringatan keterlambatan deadline, dan preview Gambar Kerja.
   - Memperbarui tahap produksi (`Antrean`, `Engineering`, `Produksi`, `QC`, `Selesai`) dan mencatat tambahan biaya bahan / **HPP Aktual**.
   - **Tanpa akses harga jual / nilai PO** untuk menjaga kerahasiaan komersial.

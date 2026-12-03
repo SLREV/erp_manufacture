@@ -654,16 +654,26 @@ def normalize_po_items(
             return None, f"Item ke-{idx} ('{nama}'): Qty harus lebih besar dari 0."
         if harga < 0:
             return None, f"Item ke-{idx} ('{nama}'): Harga Satuan tidak boleh negatif."
-        normalized.append(
-            {
-                "nama_item": nama,
-                "spesifikasi": spec,
-                "qty": qty,
-                "satuan": satuan,
-                "harga_satuan": round(harga, 2),
-                "subtotal": round(qty * harga, 2),
-            }
-        )
+        item_dict = {
+            "nama_item": nama,
+            "spesifikasi": spec,
+            "qty": qty,
+            "satuan": satuan,
+            "harga_satuan": round(harga, 2),
+            "subtotal": round(qty * harga, 2),
+        }
+        if "re_schedule" in row:
+            item_dict["re_schedule"] = str(row.get("re_schedule") or "").strip()
+        if "progress_persen" in row and row.get("progress_persen") not in (None, ""):
+            try:
+                pct = int(round(float(row.get("progress_persen"))))
+                if 0 <= pct <= 100:
+                    item_dict["progress_persen"] = pct
+            except (TypeError, ValueError):
+                pass
+        if "keterangan" in row:
+            item_dict["keterangan"] = str(row.get("keterangan") or "").strip()
+        normalized.append(item_dict)
 
     if not normalized:
         return None, "Minimal satu item produk/jasa wajib diisi."
@@ -706,26 +716,40 @@ def summarize_po_items(items: list[dict]) -> dict:
 
 
 def get_job_order_items(jo: JobOrder) -> list[dict]:
-    """Kembalikan daftar item untuk sebuah JobOrder (otomatis mendukung PO lama & PO multi-item)."""
+    """Kembalikan daftar item untuk sebuah JobOrder (otomatis mendukung PO lama, multi-item & progres PPIC)."""
     raw = getattr(jo, "items_json", "") or ""
     if raw:
         try:
             parsed = json.loads(raw)
             if isinstance(parsed, list) and len(parsed) > 0:
-                return [
-                    {
-                        "nama_item": str(it.get("nama_item", "")),
-                        "spesifikasi": str(it.get("spesifikasi", "")),
-                        "qty": int(it.get("qty", 1)),
-                        "satuan": str(it.get("satuan", "pcs") or "pcs"),
-                        "harga_satuan": float(it.get("harga_satuan", 0.0)),
-                        "subtotal": float(
-                            it.get("subtotal", round(int(it.get("qty", 1)) * float(it.get("harga_satuan", 0.0)), 2))
-                        ),
-                    }
-                    for it in parsed
-                    if isinstance(it, dict)
-                ]
+                result = []
+                for it in parsed:
+                    if not isinstance(it, dict):
+                        continue
+                    pct_raw = it.get("progress_persen", None)
+                    pct_val = None
+                    if pct_raw not in (None, ""):
+                        try:
+                            pct_val = max(0, min(100, int(round(float(pct_raw)))))
+                        except (TypeError, ValueError):
+                            pct_val = None
+                    result.append(
+                        {
+                            "nama_item": str(it.get("nama_item", "")),
+                            "spesifikasi": str(it.get("spesifikasi", "")),
+                            "qty": int(it.get("qty", 1)),
+                            "satuan": str(it.get("satuan", "pcs") or "pcs"),
+                            "harga_satuan": float(it.get("harga_satuan", 0.0)),
+                            "subtotal": float(
+                                it.get("subtotal", round(int(it.get("qty", 1)) * float(it.get("harga_satuan", 0.0)), 2))
+                            ),
+                            "re_schedule": str(it.get("re_schedule", "") or "").strip(),
+                            "progress_persen": pct_val,
+                            "keterangan": str(it.get("keterangan", "") or "").strip(),
+                        }
+                    )
+                if result:
+                    return result
         except (ValueError, TypeError):
             pass
 
@@ -737,6 +761,9 @@ def get_job_order_items(jo: JobOrder) -> list[dict]:
             "satuan": "pcs",
             "harga_satuan": float(jo.harga_satuan),
             "subtotal": float(jo.total_nilai_po),
+            "re_schedule": "",
+            "progress_persen": None,
+            "keterangan": "",
         }
     ]
 
@@ -1498,6 +1525,68 @@ def update_progress_ppic(
         session.commit()
         session.refresh(jo)
         return jo, f"Progres PO {jo.no_po} diperbarui ke tahap '{stage_baru}'."
+
+
+def update_ppic_item_progress(
+    user: dict,
+    po_id: int,
+    item_updates: list[dict],
+) -> tuple[Optional[JobOrder], str]:
+    """Simpan Re Schedule, Persentase Progres (0-100%), dan Keterangan manual per item oleh PPIC/Owner."""
+    if not _has_role(user, ("owner", "ppic")):
+        return None, "Akses ditolak: hanya Staf PPIC/Engineering atau Owner yang dapat memperbarui schedule item."
+
+    with Session(models.engine) as session:
+        jo = session.get(JobOrder, po_id)
+        if not jo:
+            return None, "Job Order tidak ditemukan."
+
+        items = get_job_order_items(jo)
+        if not isinstance(item_updates, list):
+            return None, "Format data progres item tidak valid."
+
+        for idx, upd in enumerate(item_updates):
+            if idx >= len(items) or not isinstance(upd, dict):
+                continue
+            re_sch = str(upd.get("re_schedule", "") or "").strip()
+            ket = str(upd.get("keterangan", "") or "").strip()
+            pct_raw = upd.get("progress_persen", None)
+            pct_val = None
+            if pct_raw not in (None, "", "-"):
+                try:
+                    pct_clean = str(pct_raw).replace("%", "").strip()
+                    pct_num = int(round(float(pct_clean)))
+                except (TypeError, ValueError):
+                    return None, f"Item ke-{idx + 1}: Persentase progres harus berupa angka 0-100."
+                if not (0 <= pct_num <= 100):
+                    return None, f"Item ke-{idx + 1}: Persentase progres harus berada antara 0% dan 100%."
+                pct_val = pct_num
+
+            items[idx]["re_schedule"] = re_sch
+            items[idx]["progress_persen"] = pct_val
+            items[idx]["keterangan"] = ket
+
+        jo.items_json = json.dumps(items, ensure_ascii=False)
+        catat_log(session, user, f"PPIC update Re Schedule/Progres%/Keterangan PO {jo.no_po} ({jo.nama_klien})")
+        session.commit()
+        session.refresh(jo)
+        return jo, f"Schedule & progres PO '{jo.no_po}' berhasil disimpan."
+
+
+def daftar_schedule_per_customer(include_selesai: bool = False) -> dict[str, list[JobOrder]]:
+    """Kelompokkan data PO Masuk (dari Staf 2) berdasarkan nama customer/perusahaan untuk Progress Schedule PPIC."""
+    with Session(models.engine) as session:
+        stmt = select(JobOrder)
+        if not include_selesai:
+            stmt = stmt.where(JobOrder.open_qty > 0)
+        orders = list(session.exec(stmt.order_by(JobOrder.tanggal_po.desc(), JobOrder.id.desc())).all())
+
+    grouped: dict[str, list[JobOrder]] = {}
+    for jo in orders:
+        key = (jo.nama_klien or "Tanpa Nama Customer").strip() or "Tanpa Nama Customer"
+        grouped.setdefault(key, []).append(jo)
+
+    return dict(sorted(grouped.items(), key=lambda kv: kv[0].lower()))
 
 
 # --- AKUNTANSI: KAS HARIAN (STAF 1) & AKUNTANSI GLOBAL (STAF 2 / OWNER) ---

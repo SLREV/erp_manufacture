@@ -203,6 +203,8 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Schedule PPIC & Gambar").click()
             await user.should_see("Jadwal Produksi & Engineering (PPIC)")
+            await user.should_see("Export PDF A4 Landscape")
+            await user.should_see("PT UI TEST")
             await user.should_not_see("1,234,567")
             await user.should_not_see("6,172,835")
 
