@@ -1,3 +1,4 @@
+import html
 import os
 from datetime import date
 from pathlib import Path
@@ -51,6 +52,23 @@ async def serve_login_bg():
     if not bg_path.is_file():
         raise HTTPException(status_code=404, detail="Background halaman login tidak ditemukan")
     return FileResponse(bg_path, headers={"Cache-Control": "no-cache"})
+
+
+# --- Endpoint Asset Penawaran Harga PT. MANNA (Kop, Footer Merah & TTD/Stempel) ---
+@app.get("/quotation-asset/{kind}")
+async def serve_quotation_asset(kind: str):
+    asset_map = {
+        "header": models.DEFAULT_QUOTATION_HEADER_ASSET,
+        "footer": models.DEFAULT_QUOTATION_FOOTER_ASSET,
+        "signature": models.DEFAULT_QUOTATION_SIG_ASSET,
+    }
+    filename = asset_map.get(kind)
+    if not filename:
+        raise HTTPException(status_code=404, detail="Asset penawaran tidak ditemukan")
+    asset_path = models.resolve_asset_path(filename)
+    if not asset_path.is_file():
+        raise HTTPException(status_code=404, detail="File asset penawaran tidak ditemukan")
+    return FileResponse(asset_path, headers={"Cache-Control": "no-cache"})
 
 
 # --- Endpoint Aman untuk Gambar Kerja (Wajib Login & Bebas Path Traversal) ---
@@ -474,74 +492,530 @@ def tampil_modul_klien(user: dict, refresh_fn):
 
 
 # --- 3. MODUL PAJAK & PENAWARAN ---
+def _sq_to_payload(sq) -> dict:
+    """Konversi objek SalesQuotation ORM menjadi dict payload seragam untuk Preview / Edit / PDF."""
+    if isinstance(sq, dict):
+        return sq
+    return {
+        "no_penawaran": sq.no_penawaran,
+        "tanggal": sq.tanggal,
+        "kota": getattr(sq, "kota", "Bekasi") or "Bekasi",
+        "nama_klien": sq.nama_klien,
+        "alamat_klien": getattr(sq, "alamat_klien", "") or services.cari_alamat_klien(sq.nama_klien),
+        "pic_klien": getattr(sq, "pic_klien", "") or "",
+        "departemen_klien": getattr(sq, "departemen_klien", "") or "",
+        "items": services.get_quotation_items(sq),
+        "ppn_persen": sq.ppn_persen,
+        "pph23_persen": sq.pph23_persen,
+        "perkiraan_penyerahan": getattr(sq, "perkiraan_penyerahan", "30 Hari setelah terima PO")
+        or "30 Hari setelah terima PO",
+        "masa_berlaku": getattr(sq, "masa_berlaku", "1 Minggu dari penawaran") or "1 Minggu dari penawaran",
+        "syarat_pembayaran": getattr(sq, "syarat_pembayaran", "30 Hari") or "30 Hari",
+        "catatan_pajak": getattr(sq, "catatan_pajak", "Harga belum termasuk PPN 11%") or "",
+        "nama_penandatangan": getattr(sq, "nama_penandatangan", "Yohanes Susanto") or "Yohanes Susanto",
+        "tampilkan_ttd": bool(getattr(sq, "tampilkan_ttd", True)),
+    }
+
+
+def _build_quotation_preview_html(payload: dict) -> str:
+    """Render HTML Preview Surat Penawaran A4 persis format PDF PT. MANNA Engineering Teknik Indonesia."""
+    esc = html.escape
+    no_penawaran = esc(str(payload.get("no_penawaran", "") or "-"))
+    kota = esc(str(payload.get("kota", "Bekasi") or "Bekasi"))
+    tgl_str = esc(pdf_gen._fmt_date_id_long(payload.get("tanggal", date.today())))
+    nama_klien = esc(str(payload.get("nama_klien", "") or "-"))
+    alamat_raw = str(payload.get("alamat_klien", "") or "").strip()
+    alamat_html = "<br>".join(esc(ln) for ln in alamat_raw.splitlines() if ln.strip()) if alamat_raw else ""
+    pic_klien = esc(str(payload.get("pic_klien", "") or "").strip())
+    departemen_klien = esc(str(payload.get("departemen_klien", "") or "").strip())
+    perkiraan = esc(str(payload.get("perkiraan_penyerahan", "30 Hari setelah terima PO") or "30 Hari setelah terima PO"))
+    masa_berlaku = esc(str(payload.get("masa_berlaku", "1 Minggu dari penawaran") or "1 Minggu dari penawaran"))
+    syarat_bayar = esc(str(payload.get("syarat_pembayaran", "30 Hari") or "30 Hari"))
+    catatan_pajak = esc(str(payload.get("catatan_pajak", "Harga belum termasuk PPN 11%") or "").strip())
+    penandatangan = esc(str(payload.get("nama_penandatangan", "Yohanes Susanto") or "Yohanes Susanto"))
+    tampilkan_ttd = bool(payload.get("tampilkan_ttd", True))
+
+    items = payload.get("items") or []
+    rows_html = []
+    grand_total = 0.0
+    for idx, it in enumerate(items, start=1):
+        qty_v = max(1, int(it.get("qty", 1) or 1))
+        price_v = float(it.get("harga_satuan", 0.0) or 0.0)
+        amt_v = round(qty_v * price_v, 2)
+        grand_total += amt_v
+        rows_html.append(
+            "<tr>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{idx}</td>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('item_number', '')))}</td>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('no_cs', '')))}</td>"
+            f"<td style='border:1px solid #000;padding:5px 6px;text-align:left;font-weight:bold;'>{esc(str(it.get('part_name', '')))}</td>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('type_of_work', '')))}</td>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:34px;'>{qty_v:,}</td>"
+            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:46px;'>{esc(str(it.get('satuan', 'UNIT') or 'UNIT'))}</td>"
+            f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{price_v:,.0f}</td>"
+            f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{amt_v:,.0f}</td>"
+            "</tr>"
+        )
+
+    if not rows_html:
+        rows_html.append(
+            "<tr><td colspan='9' style='border:1px solid #000;padding:8px;text-align:center;color:#666;'>"
+            "(Belum ada item Part Name)</td></tr>"
+        )
+
+    kepada_block = ""
+    if pic_klien:
+        kepada_block += (
+            "<div style='display:flex;margin-left:18px;'>"
+            "<span style='min-width:62px;'>Kepada :</span>"
+            f"<span>{pic_klien}</span>"
+            "</div>"
+        )
+    if departemen_klien:
+        indent = "80px" if pic_klien else "18px"
+        kepada_block += f"<div style='margin-left:{indent};'>{departemen_klien}</div>"
+
+    pajak_line = f"<div>{catatan_pajak}</div>" if catatan_pajak else ""
+    sig_img_html = (
+        "<img src='/quotation-asset/signature' alt='TTD & Stempel' "
+        "style='position:absolute;left:12px;top:12px;width:128px;height:auto;pointer-events:none;'/>"
+        if tampilkan_ttd
+        else ""
+    )
+
+    return f"""
+    <div style="
+        background:#ffffff;
+        color:#000000;
+        font-family:'Times New Roman', Times, Georgia, serif;
+        width:100%;
+        max-width:794px;
+        min-height:1060px;
+        margin:0 auto;
+        padding:36px 52px 32px 52px;
+        box-shadow:0 4px 20px rgba(0,0,0,0.18);
+        border:1px solid #d1d5db;
+        display:flex;
+        flex-direction:column;
+        justify-content:space-between;
+        box-sizing:border-box;
+    ">
+      <div>
+        <!-- Kop Surat PT. MANNA Engineering Teknik Indonesia -->
+        <div style="text-align:center;margin-bottom:18px;">
+          <img src="/quotation-asset/header" alt="PT. MANNA ENGINEERING TEKNIK INDONESIA"
+               style="width:94%;max-width:660px;height:auto;display:inline-block;" />
+        </div>
+
+        <!-- Tanggal -->
+        <div style="font-size:14px;margin-bottom:24px;">{kota}, {tgl_str}</div>
+
+        <!-- Blok 2 Kolom: Judul + No. Penawaran & Tujuan Klien -->
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:24px;margin-bottom:28px;">
+          <div style="width:46%;">
+            <div style="font-size:14.5px;font-weight:bold;margin-bottom:28px;">PENAWARAN HARGA</div>
+            <div style="font-size:13.5px;">NO: {no_penawaran}</div>
+          </div>
+          <div style="width:48%;font-size:13.5px;line-height:1.45;">
+            <div style="font-weight:bold;">{nama_klien}</div>
+            {f"<div>{alamat_html}</div>" if alamat_html else ""}
+            {kepada_block}
+          </div>
+        </div>
+
+        <!-- Salam Pembuka -->
+        <div style="font-size:14.5px;line-height:1.5;margin-bottom:8px;">
+          <div>Dengan hormat,</div>
+          <div>Dengan ini kami mengajukan penawaran harga, dengan perincian sebagai berikut:</div>
+        </div>
+
+        <!-- Tabel Multi-Item Part Name -->
+        <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:34px;">
+          <thead>
+            <tr>
+              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:28px;">NO.</th>
+              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:100px;">Item Number</th>
+              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:76px;">NO CS</th>
+              <th style="border:1px solid #000;padding:6px 6px;text-align:center;">Part Name</th>
+              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:82px;">Type of Work</th>
+              <th colspan="2" style="border:1px solid #000;padding:6px 4px;text-align:center;width:80px;">QTY</th>
+              <th style="border:1px solid #000;padding:6px 6px;text-align:center;width:78px;">Prices</th>
+              <th style="border:1px solid #000;padding:6px 6px;text-align:center;width:86px;">Amount Price</th>
+            </tr>
+          </thead>
+          <tbody>
+            {"".join(rows_html)}
+            <tr>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              <td style="border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;">TOTAL :</td>
+              <td style="border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;">{grand_total:,.0f}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <!-- Syarat & Penutup -->
+        <div style="font-size:14.5px;line-height:1.6;margin-bottom:26px;">
+          <table style="width:100%;border-collapse:collapse;font-size:14.5px;">
+            <tr><td style="width:62%;padding:1px 0;">Perkiraan penyerahan barang</td><td style="padding:1px 0;">: {perkiraan}</td></tr>
+            <tr><td style="padding:1px 0;">Masa berlakunya penawaran</td><td style="padding:1px 0;">: {masa_berlaku}</td></tr>
+            <tr><td style="padding:1px 0;">Syarat pembayaran</td><td style="padding:1px 0;">: {syarat_bayar}</td></tr>
+          </table>
+          {pajak_line}
+          <div>Demikian penawaran harga yang dapat kami sampaikan.</div>
+          <div>Sambil menunggu kabar baik dari bapak kami ucapkan terima kasih.</div>
+        </div>
+
+        <!-- Tanda Tangan & Stempel -->
+        <div style="display:flex;justify-content:flex-end;padding-right:52px;margin-bottom:28px;">
+          <div style="position:relative;width:190px;min-height:142px;font-size:15px;">
+            <div>Hormat kami</div>
+            {sig_img_html}
+            <div style="position:absolute;bottom:0;left:0;">{penandatangan}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Footer Alamat Merah PT. MANNA -->
+      <div style="text-align:center;margin-top:20px;">
+        <img src="/quotation-asset/footer" alt="Taman Galaxi Bekasi Selatan"
+             style="width:86%;max-width:590px;height:auto;display:inline-block;" />
+      </div>
+    </div>
+    """
+
+
+def _open_quotation_preview_dialog(payload: dict):
+    """Buka modal Preview Surat Penawaran A4 sebelum Export PDF (mendukung langsung Export PDF)."""
+    with ui.dialog().props("maximized") as dlg, ui.card().classes("w-full h-full p-0 bg-slate-200 flex flex-col"):
+        with ui.row().classes("w-full bg-slate-800 text-white px-5 py-3 items-center justify-between flex-wrap gap-2"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("visibility").classes("text-emerald-400 text-xl")
+                ui.label(
+                    f"Preview Penawaran Harga — {payload.get('no_penawaran') or '(Draft)'}"
+                ).classes("font-bold text-base")
+            with ui.row().classes("gap-2"):
+
+                def do_export_pdf():
+                    pdf_bytes = pdf_gen.generate_penawaran_pdf(payload)
+                    ui.download(pdf_bytes, _download_filename("PENAWARAN", str(payload.get("no_penawaran") or "DRAFT")))
+                    ui.notify("PDF Penawaran berhasil diunduh!", type="positive")
+
+                ui.button("Export PDF", icon="picture_as_pdf", on_click=do_export_pdf).props("color=positive")
+                ui.button("Tutup Preview", icon="close", on_click=dlg.close).props("flat color=white")
+
+        with ui.scroll_area().classes("w-full flex-1 p-6"):
+            ui.html(_build_quotation_preview_html(payload), sanitize=False).classes("w-full")
+    dlg.open()
+
+
+def _create_quotation_items_editor(initial_items: Optional[list[dict]] = None, on_change=None) -> dict:
+    """Editor multi-item khusus Penawaran Harga PT. MANNA (area kolom Part Name bisa ditambah banyak baris)."""
+    rows_state: list[dict] = []
+    container = ui.column().classes("w-full gap-2")
+
+    def notify_change():
+        if on_change:
+            on_change()
+
+    def get_items() -> list[dict]:
+        result: list[dict] = []
+        for r in rows_state:
+            qty_val = int(r["qty"].value or 0)
+            harga_val = float(r["harga"].value or 0)
+            result.append(
+                {
+                    "item_number": (r["item_number"].value or "").strip(),
+                    "no_cs": (r["no_cs"].value or "").strip(),
+                    "part_name": (r["part_name"].value or "").strip(),
+                    "type_of_work": (r["type_of_work"].value or "").strip(),
+                    "qty": qty_val,
+                    "satuan": (r["satuan"].value or "UNIT").strip() or "UNIT",
+                    "harga_satuan": harga_val,
+                    "subtotal": round(qty_val * harga_val, 2),
+                }
+            )
+        return result
+
+    def renumber_rows():
+        for idx, r in enumerate(rows_state, start=1):
+            r["badge"].set_text(f"#{idx}")
+
+    def add_row(data: Optional[dict] = None):
+        d = data or {}
+        with container:
+            card = ui.card().classes("w-full p-3 bg-slate-50 border border-slate-200 shadow-none")
+            with card:
+                with ui.row().classes("w-full gap-2 items-center flex-wrap"):
+                    badge = ui.label(f"#{len(rows_state) + 1}").classes(
+                        "text-xs font-bold text-white bg-red-600 px-2 py-1 rounded"
+                    )
+                    item_num_in = ui.input(
+                        "Item Number",
+                        value=str(d.get("item_number", "")),
+                        placeholder="B0038/ENG/03/26",
+                    ).classes("w-40").props("outlined dense")
+                    no_cs_in = ui.input(
+                        "NO CS",
+                        value=str(d.get("no_cs", "")),
+                        placeholder="CS 0449 C 26",
+                    ).classes("w-36").props("outlined dense")
+                    part_in = ui.input(
+                        "Part Name *",
+                        value=str(d.get("part_name", "")),
+                        placeholder="MACHINE AUTO BOOT INSTALL",
+                    ).classes("flex-1 min-w-[230px]").props("outlined dense")
+                    work_in = ui.input(
+                        "Type of Work",
+                        value=str(d.get("type_of_work", "")),
+                        placeholder="ASSY PART",
+                    ).classes("w-36").props("outlined dense")
+
+                with ui.row().classes("w-full gap-2 items-center mt-2 flex-wrap"):
+                    qty_in = ui.number(
+                        "QTY",
+                        value=int(d.get("qty", 1) or 1),
+                        min=1,
+                        format="%.0f",
+                    ).classes("w-24").props("outlined dense")
+                    sat_in = ui.input(
+                        "Satuan",
+                        value=str(d.get("satuan", "UNIT") or "UNIT"),
+                        placeholder="UNIT / PCS / SET",
+                    ).classes("w-28").props("outlined dense")
+                    harga_in = ui.number(
+                        "Prices (Rp)",
+                        value=float(d.get("harga_satuan", 0) or 0),
+                        min=0,
+                    ).classes("w-44").props("outlined dense")
+                    amt_lbl = ui.label("Amount Price: Rp 0").classes("text-xs font-bold text-slate-700 ml-2")
+
+                    def update_row_amt():
+                        try:
+                            am = int(qty_in.value or 0) * float(harga_in.value or 0)
+                            amt_lbl.set_text(f"Amount Price: Rp {am:,.0f}")
+                        except (TypeError, ValueError):
+                            amt_lbl.set_text("Amount Price: -")
+                        notify_change()
+
+                    qty_in.on_value_change(lambda _: update_row_amt())
+                    harga_in.on_value_change(lambda _: update_row_amt())
+                    for ctrl in (item_num_in, no_cs_in, part_in, work_in, sat_in):
+                        ctrl.on_value_change(lambda _: notify_change())
+
+                    entry = {
+                        "card": card,
+                        "badge": badge,
+                        "item_number": item_num_in,
+                        "no_cs": no_cs_in,
+                        "part_name": part_in,
+                        "type_of_work": work_in,
+                        "qty": qty_in,
+                        "satuan": sat_in,
+                        "harga": harga_in,
+                    }
+                    rows_state.append(entry)
+
+                    def remove_this(e=entry):
+                        if len(rows_state) <= 1:
+                            ui.notify("Minimal harus ada 1 baris Part Name.", type="warning")
+                            return
+                        rows_state.remove(e)
+                        e["card"].delete()
+                        renumber_rows()
+                        notify_change()
+
+                    ui.button(icon="delete", color="red", on_click=remove_this).props(
+                        "flat dense round size=sm"
+                    ).tooltip("Hapus baris part ini").classes("ml-auto")
+
+                    update_row_amt()
+
+    def set_items(items_list: list[dict]):
+        for r in list(rows_state):
+            r["card"].delete()
+        rows_state.clear()
+        for it in (items_list or [{}]):
+            add_row(it)
+        renumber_rows()
+        notify_change()
+
+    ui.button("+ Tambah Part / Item", icon="add_circle", on_click=lambda: add_row()).props(
+        "outline size=sm color=primary"
+    ).classes("mt-2")
+
+    set_items(initial_items or [{}])
+    return {"get_items": get_items, "set_items": set_items, "add_row": add_row}
+
+
 def tampil_modul_pajak(user: dict, refresh_fn):
     ui.label("Modul Administrasi Pajak & Penawaran").classes("text-xl font-bold mb-4")
 
     with ui.tabs().classes("w-full") as tabs:
-        tab_sq = ui.tab("Penawaran & PPN / PPh 23", icon="request_quote")
+        tab_sq = ui.tab("Penawaran Harga (Format PT. MANNA)", icon="request_quote")
         tab_pph21 = ui.tab("Pajak PPh 21", icon="receipt_long")
 
     with ui.tab_panels(tabs, value=tab_sq).classes("w-full bg-transparent"):
-        # --- TAB 1: SALES QUOTATION ---
+        # --- TAB 1: SALES QUOTATION (FORMAT RESMI PT. MANNA + MULTI-ITEM PART NAME + PREVIEW) ---
         with ui.tab_panel(tab_sq).classes("p-0 pt-4"):
             customers = services.daftar_customer()
-            client_names = [c.nama_perusahaan for c in customers]
+            cust_by_name = {c.nama_perusahaan: c for c in customers}
+            client_names = list(cust_by_name.keys())
 
-            with ui.expansion("Buat Penawaran Baru (Hitung PPN 11% & PPh 23 2%)", icon="add").classes("w-full bg-white shadow mb-4"):
+            with ui.expansion(
+                "Buat Penawaran Harga Baru (Multi-Item Part Name + Preview sebelum Export PDF)",
+                icon="add",
+                value=True,
+            ).classes("w-full bg-white shadow mb-4"):
                 with ui.row().classes("w-full gap-2 flex-wrap"):
-                    no_sq = ui.input("No. Penawaran (SQ-001)").classes("w-48").props("outlined dense")
-                    klien = ui.input("Nama Klien").classes("w-64").props("outlined dense")
+                    no_sq = ui.input(
+                        "No. Penawaran *",
+                        placeholder="Ph-MANNA/0204 - VI/2026",
+                    ).classes("w-60").props("outlined dense")
+                    tgl_sq = ui.input(
+                        "Tanggal Penawaran",
+                        value=str(date.today()),
+                    ).classes("w-44").props("outlined dense type=date")
+                    kota_sq = ui.input("Kota", value="Bekasi").classes("w-36").props("outlined dense")
+
+                with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                    klien = ui.input(
+                        "Nama Perusahaan Klien *",
+                        placeholder="PT. AKEBONO BRAKE ASTRA IND",
+                    ).classes("w-72").props("outlined dense")
                     if client_names:
+                        def on_pick_client(e):
+                            nm = e.value or ""
+                            klien.set_value(nm)
+                            c_obj = cust_by_name.get(nm)
+                            if c_obj and c_obj.alamat:
+                                alamat_sq.set_value(c_obj.alamat)
+
                         ui.select(
                             options=client_names,
                             label="Pilih dari Master Klien",
-                            on_change=lambda e: klien.set_value(e.value or ""),
+                            on_change=on_pick_client,
                         ).classes("w-64").props("outlined dense clearable")
-                jasa = ui.input("Deskripsi Jasa Manufaktur").classes("w-full mt-2").props("outlined dense")
-                with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
-                    qty = ui.number("Qty", value=1, min=1, format="%.0f").classes("w-28").props("outlined dense")
-                    harga = ui.number("Harga Satuan (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
-                    ppn = ui.number("PPN (%)", value=11.0, min=0, max=100).classes("w-28").props("outlined dense")
-                    pph23 = ui.number("PPh 23 (%)", value=2.0, min=0, max=100).classes("w-28").props("outlined dense")
+                    pic_sq = ui.input("Kepada (PIC)", placeholder="Bp. Kusnadi").classes("w-48").props("outlined dense")
+                    dept_sq = ui.input("Departemen / Bagian", placeholder="Purchasing").classes("w-44").props("outlined dense")
 
-                preview_lbl = ui.label("Estimasi Total Netto: Rp 0").classes("text-sm font-semibold text-blue-700 mt-2")
+                alamat_sq = ui.textarea(
+                    "Alamat Klien (bisa 2 baris seperti surat resmi)",
+                    placeholder="Jl. Pegangsaan II Blok A1 Km 1,6\nKelapa Gading Jakarta Utara",
+                ).classes("w-full mt-2").props("outlined dense rows=2")
 
-                def update_preview():
+                ui.separator().classes("my-3")
+                ui.label("Daftar Part / Item Penawaran (Klik '+ Tambah Part / Item' untuk menambah banyak item)").classes(
+                    "font-bold text-sm text-slate-800 mb-1"
+                )
+
+                preview_lbl = ui.label("TOTAL Penawaran: Rp 0 | Estimasi Netto (+PPN -PPh23): Rp 0").classes(
+                    "text-sm font-semibold text-blue-700 mt-2"
+                )
+                ppn_box: dict = {}
+                pph_box: dict = {}
+                sq_items_editor_ref: dict = {}
+
+                def update_sq_summary():
                     try:
-                        c = services.hitung_penawaran(
-                            int(qty.value or 0),
-                            float(harga.value or 0),
-                            float(ppn.value or 0),
-                            float(pph23.value or 0),
+                        ed = sq_items_editor_ref.get("ed")
+                        items_now = ed["get_items"]() if ed else []
+                        sub = sum(it["subtotal"] for it in items_now)
+                        c = services.hitung_penawaran_subtotal(
+                            sub,
+                            float(ppn_box["el"].value or 0) if "el" in ppn_box else 11.0,
+                            float(pph_box["el"].value or 0) if "el" in pph_box else 2.0,
                         )
                         preview_lbl.set_text(
-                            f"Subtotal: Rp {c['subtotal']:,.0f} | +PPN: Rp {c['ppn']:,.0f} | "
-                            f"-PPh 23: Rp {c['pph23']:,.0f} => Total Netto: Rp {c['total_netto']:,.0f}"
+                            f"Jumlah Item: {len(items_now)} | TOTAL Penawaran (Tabel PDF): Rp {c['subtotal']:,.0f} | "
+                            f"+PPN: Rp {c['ppn']:,.0f} | -PPh 23: Rp {c['pph23']:,.0f} => Estimasi Netto: Rp {c['total_netto']:,.0f}"
                         )
                     except (TypeError, ValueError):
-                        preview_lbl.set_text("Estimasi Total Netto: -")
+                        preview_lbl.set_text("TOTAL Penawaran: -")
 
-                for ctrl in (qty, harga, ppn, pph23):
-                    ctrl.on_value_change(lambda _: update_preview())
+                sq_items_editor = _create_quotation_items_editor(on_change=update_sq_summary)
+                sq_items_editor_ref["ed"] = sq_items_editor
+
+                with ui.row().classes("w-full gap-2 mt-3 flex-wrap items-center"):
+                    ppn = ui.number("PPN Catatan Internal (%)", value=11.0, min=0, max=100).classes("w-44").props("outlined dense")
+                    pph23 = ui.number("PPh 23 Catatan Internal (%)", value=2.0, min=0, max=100).classes("w-48").props("outlined dense")
+                    ppn_box["el"] = ppn
+                    pph_box["el"] = pph23
+                    ppn.on_value_change(lambda _: update_sq_summary())
+                    pph23.on_value_change(lambda _: update_sq_summary())
+
+                preview_lbl.move(target_index=-1)
+
+                with ui.expansion("Syarat Penawaran & Tanda Tangan (Default sesuai format PT. MANNA)", icon="tune").classes(
+                    "w-full bg-slate-50 border border-slate-200 mt-3"
+                ):
+                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                        penyerahan_sq = ui.input(
+                            "Perkiraan penyerahan barang",
+                            value="30 Hari setelah terima PO",
+                        ).classes("w-64").props("outlined dense")
+                        masa_sq = ui.input(
+                            "Masa berlakunya penawaran",
+                            value="1 Minggu dari penawaran",
+                        ).classes("w-64").props("outlined dense")
+                        bayar_sq = ui.input(
+                            "Syarat pembayaran",
+                            value="30 Hari",
+                        ).classes("w-48").props("outlined dense")
+                    with ui.row().classes("w-full gap-2 mt-2 flex-wrap items-center"):
+                        catatan_pajak_sq = ui.input(
+                            "Catatan Pajak / PPN di Surat",
+                            value="Harga belum termasuk PPN 11%",
+                        ).classes("w-72").props("outlined dense")
+                        ttd_nama_sq = ui.input(
+                            "Nama Penandatangan",
+                            value="Yohanes Susanto",
+                        ).classes("w-56").props("outlined dense")
+                        tampilkan_ttd_sq = ui.checkbox(
+                            "Sertakan Stempel MANNA CORP & TTD Yohanes Susanto",
+                            value=True,
+                        )
+
+                def _collect_draft_payload() -> dict:
+                    return {
+                        "no_penawaran": (no_sq.value or "").strip(),
+                        "tanggal": (tgl_sq.value or str(date.today())).strip(),
+                        "kota": (kota_sq.value or "Bekasi").strip() or "Bekasi",
+                        "nama_klien": (klien.value or "").strip(),
+                        "alamat_klien": (alamat_sq.value or "").strip(),
+                        "pic_klien": (pic_sq.value or "").strip(),
+                        "departemen_klien": (dept_sq.value or "").strip(),
+                        "items": sq_items_editor["get_items"](),
+                        "ppn_persen": ppn.value if ppn.value is not None else 11.0,
+                        "pph23_persen": pph23.value if pph23.value is not None else 2.0,
+                        "perkiraan_penyerahan": (penyerahan_sq.value or "30 Hari setelah terima PO").strip(),
+                        "masa_berlaku": (masa_sq.value or "1 Minggu dari penawaran").strip(),
+                        "syarat_pembayaran": (bayar_sq.value or "30 Hari").strip(),
+                        "catatan_pajak": (catatan_pajak_sq.value or "").strip(),
+                        "nama_penandatangan": (ttd_nama_sq.value or "Yohanes Susanto").strip(),
+                        "tampilkan_ttd": bool(tampilkan_ttd_sq.value),
+                    }
+
+                def preview_draft_sq():
+                    payload = _collect_draft_payload()
+                    _open_quotation_preview_dialog(payload)
 
                 def simpan_sq():
-                    sq, msg = services.buat_penawaran(
-                        user,
-                        {
-                            "no_penawaran": no_sq.value or "",
-                            "nama_klien": klien.value or "",
-                            "deskripsi_jasa": jasa.value or "",
-                            "qty": qty.value,
-                            "harga_satuan": harga.value,
-                            "ppn_persen": ppn.value if ppn.value is not None else 11.0,
-                            "pph23_persen": pph23.value if pph23.value is not None else 2.0,
-                        },
-                    )
+                    sq, msg = services.buat_penawaran(user, _collect_draft_payload())
                     ui.notify(msg, type="positive" if sq else "negative")
                     if sq:
                         refresh_fn("pajak_penawaran")
 
-                ui.button("Simpan Penawaran", icon="save", on_click=simpan_sq).classes("mt-3 bg-blue-600 text-white")
+                with ui.row().classes("gap-3 mt-4 flex-wrap"):
+                    ui.button("Preview Penawaran", icon="visibility", on_click=preview_draft_sq).props(
+                        "color=deep-purple outline"
+                    )
+                    ui.button("Simpan Penawaran", icon="save", on_click=simpan_sq).classes("bg-blue-600 text-white")
 
             with Session(models.engine) as session:
                 sq_list = session.exec(select(SalesQuotation).order_by(SalesQuotation.id.desc())).all()
@@ -550,44 +1024,130 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                 {"name": "no_penawaran", "label": "No. Penawaran", "field": "no_penawaran", "sortable": True, "align": "left"},
                 {"name": "tanggal", "label": "Tanggal", "field": "tanggal", "sortable": True, "align": "center"},
                 {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
-                {"name": "deskripsi_jasa", "label": "Deskripsi Jasa", "field": "deskripsi_jasa", "align": "left"},
-                {"name": "qty", "label": "Qty", "field": "qty", "align": "center"},
-                {"name": "total_netto", "label": "Total Netto (+PPN -PPh23)", "field": "total_netto", "align": "right"},
+                {"name": "jml_item", "label": "Item", "field": "jml_item", "align": "center"},
+                {"name": "deskripsi_jasa", "label": "Part Name / Deskripsi", "field": "deskripsi_jasa", "align": "left"},
+                {"name": "total_penawaran", "label": "Total Penawaran", "field": "total_penawaran", "align": "right"},
                 {"name": "status", "label": "Status", "field": "status", "align": "center"},
             ]
-            rows = [
-                {
-                    "no_penawaran": s.no_penawaran,
-                    "tanggal": s.tanggal.strftime("%d-%m-%Y"),
-                    "nama_klien": s.nama_klien,
-                    "deskripsi_jasa": s.deskripsi_jasa,
-                    "qty": s.qty,
-                    "total_netto": f"Rp {s.total_netto:,.0f}",
-                    "status": s.status,
-                }
-                for s in sq_list
-            ]
+            rows = []
+            for s in sq_list:
+                s_items = services.get_quotation_items(s)
+                s_sub = sum(it["subtotal"] for it in s_items)
+                rows.append(
+                    {
+                        "no_penawaran": s.no_penawaran,
+                        "tanggal": s.tanggal.strftime("%d-%m-%Y"),
+                        "nama_klien": s.nama_klien,
+                        "jml_item": f"{len(s_items)} item",
+                        "deskripsi_jasa": s.deskripsi_jasa,
+                        "total_penawaran": f"Rp {s_sub:,.0f}",
+                        "status": s.status,
+                    }
+                )
 
             search_sq = ui.input("Cari Penawaran / Klien...").classes("w-72 mb-2").props("outlined dense clearable")
             tbl_sq = ui.table(columns=columns, rows=rows, row_key="no_penawaran", pagination=10).classes("w-full mb-4")
             search_sq.bind_value_to(tbl_sq, "filter")
 
             if sq_list:
-                ui.label("Aksi Penawaran (Cetak PDF & Status)").classes("font-bold mt-2 mb-2")
+                ui.label("Aksi Penawaran (Preview, Edit Part, Export PDF & Status)").classes("font-bold mt-2 mb-2")
                 for sq_item in sq_list:
+                    sq_items_now = services.get_quotation_items(sq_item)
+                    sq_sub_now = sum(it["subtotal"] for it in sq_items_now)
                     with ui.card().classes("w-full p-3 mb-2"):
                         with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
-                            ui.label(
-                                f"{sq_item.no_penawaran} - {sq_item.nama_klien} "
-                                f"(Rp {sq_item.total_netto:,.0f}) [{sq_item.status}]"
-                            ).classes("font-semibold text-sm")
-                            with ui.row().classes("gap-2"):
+                            with ui.column().classes("gap-0"):
+                                ui.label(
+                                    f"{sq_item.no_penawaran} - {sq_item.nama_klien} "
+                                    f"({len(sq_items_now)} item | Total Rp {sq_sub_now:,.0f}) [{sq_item.status}]"
+                                ).classes("font-semibold text-sm")
+                                if getattr(sq_item, "pic_klien", ""):
+                                    ui.label(
+                                        f"Kepada: {sq_item.pic_klien}"
+                                        + (f" ({sq_item.departemen_klien})" if getattr(sq_item, "departemen_klien", "") else "")
+                                    ).classes("text-xs text-slate-500")
+                            with ui.row().classes("gap-2 flex-wrap"):
+
+                                def preview_saved_sq(item=sq_item):
+                                    _open_quotation_preview_dialog(_sq_to_payload(item))
 
                                 def cetak_sq_pdf(item=sq_item):
                                     pdf_bytes = pdf_gen.generate_penawaran_pdf(item)
-                                    ui.download(pdf_bytes, _download_filename("SQ", item.no_penawaran))
+                                    ui.download(pdf_bytes, _download_filename("PENAWARAN", item.no_penawaran))
 
-                                ui.button("Cetak PDF", icon="picture_as_pdf", on_click=cetak_sq_pdf).props("size=sm color=primary")
+                                def edit_saved_sq(item=sq_item):
+                                    pl = _sq_to_payload(item)
+                                    with ui.dialog().props("maximized") as edlg, ui.card().classes("w-full h-full p-0 flex flex-col"):
+                                        with ui.row().classes("w-full bg-slate-800 text-white px-5 py-3 justify-between items-center"):
+                                            ui.label(f"Edit Penawaran — {item.no_penawaran}").classes("font-bold text-base")
+                                            ui.button(icon="close", on_click=edlg.close).props("flat round color=white")
+
+                                        with ui.scroll_area().classes("w-full flex-1 p-5"):
+                                            with ui.row().classes("w-full gap-2 flex-wrap"):
+                                                e_no = ui.input("No. Penawaran *", value=pl["no_penawaran"]).classes("w-60").props("outlined dense")
+                                                e_tgl = ui.input("Tanggal", value=str(pl["tanggal"])).classes("w-44").props("outlined dense type=date")
+                                                e_kota = ui.input("Kota", value=pl["kota"]).classes("w-36").props("outlined dense")
+                                            with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                                e_klien = ui.input("Nama Perusahaan Klien *", value=pl["nama_klien"]).classes("w-72").props("outlined dense")
+                                                e_pic = ui.input("Kepada (PIC)", value=pl["pic_klien"]).classes("w-48").props("outlined dense")
+                                                e_dept = ui.input("Departemen", value=pl["departemen_klien"]).classes("w-44").props("outlined dense")
+                                            e_alamat = ui.textarea("Alamat Klien", value=pl["alamat_klien"]).classes("w-full mt-2").props("outlined dense rows=2")
+
+                                            ui.separator().classes("my-3")
+                                            ui.label("Daftar Part / Item Penawaran").classes("font-bold text-sm mb-1")
+                                            e_items_ed = _create_quotation_items_editor(initial_items=pl["items"])
+
+                                            with ui.row().classes("w-full gap-2 mt-3 flex-wrap"):
+                                                e_ppn = ui.number("PPN (%)", value=pl["ppn_persen"], min=0, max=100).classes("w-36").props("outlined dense")
+                                                e_pph = ui.number("PPh 23 (%)", value=pl["pph23_persen"], min=0, max=100).classes("w-36").props("outlined dense")
+                                                e_serah = ui.input("Perkiraan penyerahan", value=pl["perkiraan_penyerahan"]).classes("w-60").props("outlined dense")
+                                                e_masa = ui.input("Masa berlaku", value=pl["masa_berlaku"]).classes("w-56").props("outlined dense")
+                                                e_bayar = ui.input("Syarat pembayaran", value=pl["syarat_pembayaran"]).classes("w-40").props("outlined dense")
+                                            with ui.row().classes("w-full gap-2 mt-2 flex-wrap items-center"):
+                                                e_pajak_txt = ui.input("Catatan Pajak / PPN", value=pl["catatan_pajak"]).classes("w-64").props("outlined dense")
+                                                e_ttd_nama = ui.input("Nama Penandatangan", value=pl["nama_penandatangan"]).classes("w-52").props("outlined dense")
+                                                e_ttd_on = ui.checkbox("Sertakan Stempel & TTD", value=pl["tampilkan_ttd"])
+
+                                            def _collect_edit_pl():
+                                                return {
+                                                    "no_penawaran": (e_no.value or "").strip(),
+                                                    "tanggal": (e_tgl.value or str(date.today())).strip(),
+                                                    "kota": (e_kota.value or "Bekasi").strip() or "Bekasi",
+                                                    "nama_klien": (e_klien.value or "").strip(),
+                                                    "alamat_klien": (e_alamat.value or "").strip(),
+                                                    "pic_klien": (e_pic.value or "").strip(),
+                                                    "departemen_klien": (e_dept.value or "").strip(),
+                                                    "items": e_items_ed["get_items"](),
+                                                    "ppn_persen": e_ppn.value if e_ppn.value is not None else 11.0,
+                                                    "pph23_persen": e_pph.value if e_pph.value is not None else 2.0,
+                                                    "perkiraan_penyerahan": (e_serah.value or "30 Hari setelah terima PO").strip(),
+                                                    "masa_berlaku": (e_masa.value or "1 Minggu dari penawaran").strip(),
+                                                    "syarat_pembayaran": (e_bayar.value or "30 Hari").strip(),
+                                                    "catatan_pajak": (e_pajak_txt.value or "").strip(),
+                                                    "nama_penandatangan": (e_ttd_nama.value or "Yohanes Susanto").strip(),
+                                                    "tampilkan_ttd": bool(e_ttd_on.value),
+                                                }
+
+                                            def do_save_edit():
+                                                updated, msg = services.update_penawaran(user, item.id, _collect_edit_pl())
+                                                ui.notify(msg, type="positive" if updated else "negative")
+                                                if updated:
+                                                    edlg.close()
+                                                    refresh_fn("pajak_penawaran")
+
+                                            with ui.row().classes("gap-2 mt-4 justify-end"):
+                                                ui.button(
+                                                    "Preview",
+                                                    icon="visibility",
+                                                    on_click=lambda: _open_quotation_preview_dialog(_collect_edit_pl()),
+                                                ).props("color=deep-purple outline")
+                                                ui.button("Batal", on_click=edlg.close).props("flat")
+                                                ui.button("Simpan Perubahan", icon="save", on_click=do_save_edit).props("color=primary")
+                                    edlg.open()
+
+                                ui.button("Preview", icon="visibility", on_click=preview_saved_sq).props("size=sm color=deep-purple outline")
+                                ui.button("Export PDF", icon="picture_as_pdf", on_click=cetak_sq_pdf).props("size=sm color=primary")
+                                ui.button("Edit", icon="edit", on_click=edit_saved_sq).props("size=sm color=amber-8 outline")
 
                                 if sq_item.status == "Open":
 
@@ -597,7 +1157,25 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                                         if ok:
                                             refresh_fn("pajak_penawaran")
 
-                                    ui.button("Batalkan", icon="cancel", on_click=batal_sq).props("size=sm color=red flat")
+                                    ui.button("Batalkan", icon="cancel", on_click=batal_sq).props("size=sm color=orange flat")
+
+                                def confirm_del_sq(item=sq_item):
+                                    with ui.dialog() as ddlg, ui.card().classes("p-5 w-96"):
+                                        ui.label(f"Hapus penawaran '{item.no_penawaran}'?").classes("font-bold")
+                                        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                            ui.button("Batal", on_click=ddlg.close).props("flat")
+
+                                            def do_del_sq():
+                                                ok, msg = services.hapus_penawaran(user, item.id)
+                                                ui.notify(msg, type="positive" if ok else "negative")
+                                                ddlg.close()
+                                                if ok:
+                                                    refresh_fn("pajak_penawaran")
+
+                                            ui.button("Hapus", color="red", on_click=do_del_sq)
+                                    ddlg.open()
+
+                                ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_sq).props("size=sm flat")
 
         # --- TAB 2: PAJAK PPh 21 ---
         with ui.tab_panel(tab_pph21).classes("p-0 pt-4"):
@@ -882,18 +1460,32 @@ def tampil_modul_input_po(user: dict, refresh_fn):
                 if selected:
                     no_sq.set_value(selected.no_penawaran)
                     klien.set_value(selected.nama_klien)
-                    po_items_editor["set_items"](
-                        [
-                            {
-                                "nama_item": selected.deskripsi_jasa,
-                                "spesifikasi": "",
-                                "qty": selected.qty,
-                                "satuan": "pcs",
-                                "harga_satuan": selected.harga_satuan,
-                            }
+                    sq_items = services.get_quotation_items(selected)
+                    po_rows = []
+                    for it in sq_items:
+                        spec_parts = [
+                            p
+                            for p in (
+                                f"Item: {it['item_number']}" if it.get("item_number") else "",
+                                f"CS: {it['no_cs']}" if it.get("no_cs") else "",
+                                it.get("type_of_work", ""),
+                            )
+                            if p
                         ]
+                        po_rows.append(
+                            {
+                                "nama_item": it["part_name"],
+                                "spesifikasi": " | ".join(spec_parts),
+                                "qty": it["qty"],
+                                "satuan": it.get("satuan", "UNIT") or "UNIT",
+                                "harga_satuan": it["harga_satuan"],
+                            }
+                        )
+                    po_items_editor["set_items"](po_rows)
+                    ui.notify(
+                        f"Data ({len(po_rows)} item) disalin dari Penawaran {selected.no_penawaran}",
+                        type="info",
                     )
-                    ui.notify(f"Data disalin dari Penawaran {selected.no_penawaran}", type="info")
 
             ui.select(
                 options=list(sq_map.keys()),
@@ -1250,24 +1842,50 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             max=jo.open_qty,
                             format="%.0f",
                         ).classes("w-24").props("outlined dense")
+                        nopol_in = ui.input("No. Pol (opsional)").classes("w-32").props("outlined dense")
 
-                        def cetak_sj(item=jo, q_in=qty_kirim_in):
+                        def cetak_sj_form(item=jo, q_in=qty_kirim_in, np_in=nopol_in):
                             updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
                             if updated_jo:
-                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
-                                ui.download(pdf_bytes, _download_filename("SJ", updated_jo.no_po))
+                                pdf_bytes = pdf_gen.generate_surat_jalan_preprinted_pdf(
+                                    updated_jo,
+                                    int(q_in.value),
+                                    no_pol=np_in.value or "",
+                                )
+                                ui.download(pdf_bytes, _download_filename("SJ_FORM", updated_jo.no_po))
                                 ui.notify(msg, type="positive")
                                 refresh_fn("surat_jalan_invoice")
                             else:
                                 ui.notify(msg, type="negative")
 
-                        ui.button("Surat Jalan", icon="local_shipping", on_click=cetak_sj).props("size=sm color=amber")
+                        def cetak_sj_kop(item=jo, q_in=qty_kirim_in):
+                            updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
+                            if updated_jo:
+                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
+                                ui.download(pdf_bytes, _download_filename("SJ_KOP", updated_jo.no_po))
+                                ui.notify(msg, type="positive")
+                                refresh_fn("surat_jalan_invoice")
+                            else:
+                                ui.notify(msg, type="negative")
 
-                    def cetak_inv(item=jo):
+                        ui.button("Surat Jalan (Form Jadi)", icon="print", on_click=cetak_sj_form).props("size=sm color=amber")
+                        ui.button("SJ Kop", icon="picture_as_pdf", on_click=cetak_sj_kop).props("size=sm flat color=amber")
+
+                    ppn_inv_cb = ui.checkbox("PPN 11%", value=False).props("dense")
+
+                    def cetak_inv_form(item=jo, cb=ppn_inv_cb):
+                        pdf_bytes = pdf_gen.generate_invoice_preprinted_pdf(
+                            item,
+                            ppn_persen=11.0 if cb.value else 0.0,
+                        )
+                        ui.download(pdf_bytes, _download_filename("INV_FORM", item.no_po))
+
+                    def cetak_inv_kop(item=jo):
                         pdf_bytes = pdf_gen.generate_dokumen_pdf(item, "INVOICE")
-                        ui.download(pdf_bytes, _download_filename("INV", item.no_po))
+                        ui.download(pdf_bytes, _download_filename("INV_KOP", item.no_po))
 
-                    ui.button("Invoice", icon="receipt", on_click=cetak_inv).props("size=sm color=green")
+                    ui.button("Invoice (Form Jadi)", icon="print", on_click=cetak_inv_form).props("size=sm color=green")
+                    ui.button("Inv Kop", icon="picture_as_pdf", on_click=cetak_inv_kop).props("size=sm flat color=green")
 
 
 # --- 4C. MODUL PO SUPPLIER (STAF 1 & OWNER) ---
@@ -1387,11 +2005,16 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                         _render_po_items_preview(s_items, show_prices=True)
 
                     with ui.row().classes("items-center gap-2 flex-wrap"):
+                        def cetak_po_sup_form(item=s):
+                            pdf_bytes = pdf_gen.generate_po_supplier_preprinted_pdf(item)
+                            ui.download(pdf_bytes, _download_filename("PO_SUP_FORM", item.no_po_supplier))
+
                         def cetak_po_sup_pdf(item=s):
                             pdf_bytes = pdf_gen.generate_po_supplier_pdf(item)
-                            ui.download(pdf_bytes, _download_filename("PO_SUP", item.no_po_supplier))
+                            ui.download(pdf_bytes, _download_filename("PO_SUP_KOP", item.no_po_supplier))
 
-                        ui.button("Cetak PDF PO", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm color=primary")
+                        ui.button("Cetak Form Jadi", icon="print", on_click=cetak_po_sup_form).props("size=sm color=primary")
+                        ui.button("PDF Kop", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm flat color=primary")
 
                         def buka_edit_sup(item=s):
                             with ui.dialog() as dlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
@@ -1619,10 +2242,17 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Bayar", icon="payments", color="teal", on_click=bayar_cepat_sup).props("size=xs")
                         ui.button(
-                            "PDF PO",
+                            "Form Jadi",
+                            icon="print",
+                            on_click=lambda it=d["obj"]: ui.download(
+                                pdf_gen.generate_po_supplier_preprinted_pdf(it), _download_filename("PO_SUP_FORM", it.no_po_supplier)
+                            ),
+                        ).props("size=xs color=primary")
+                        ui.button(
+                            "PDF Kop",
                             icon="picture_as_pdf",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_po_supplier_pdf(it), _download_filename("PO_SUP", it.no_po_supplier)
+                                pdf_gen.generate_po_supplier_pdf(it), _download_filename("PO_SUP_KOP", it.no_po_supplier)
                             ),
                         ).props("size=xs flat color=primary")
 
@@ -1714,10 +2344,17 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Catat Bayar", icon="payments", color="teal", on_click=bayar_cepat_cust).props("size=xs")
                         ui.button(
-                            "Cetak Invoice",
+                            "Inv Form Jadi",
+                            icon="print",
+                            on_click=lambda it=d["obj"]: ui.download(
+                                pdf_gen.generate_invoice_preprinted_pdf(it), _download_filename("INV_FORM", it.no_po)
+                            ),
+                        ).props("size=xs color=green")
+                        ui.button(
+                            "Inv Kop",
                             icon="receipt",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_dokumen_pdf(it, "INVOICE"), _download_filename("INV", it.no_po)
+                                pdf_gen.generate_dokumen_pdf(it, "INVOICE"), _download_filename("INV_KOP", it.no_po)
                             ),
                         ).props("size=xs flat color=green")
 
@@ -2066,88 +2703,282 @@ def tampil_modul_akuntansi_global(user: dict, refresh_fn):
     render_body()
 
 
-# --- 5. MODUL PPIC (TANPA HARGA JUAL + BISA LIHAT GAMBAR KERJA) ---
+# --- 5. MODUL PPIC (PROGRESS SCHEDULE PER CUSTOMER + EXPORT PDF A4 LANDSCAPE + GAMBAR KERJA) ---
 def tampil_modul_ppic(user: dict, refresh_fn):
-    ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-2")
-    ui.label("Menampilkan daftar PO aktif beserta gambar kerja (tanpa informasi harga jual).").classes("text-xs text-gray-500 mb-4")
-
-    with Session(models.engine) as session:
-        schedules = session.exec(
-            select(JobOrder).where(JobOrder.open_qty > 0).order_by(JobOrder.deadline.asc())
-        ).all()
-
-    cols = [
-        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
-        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
-        {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
-        {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
-        {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
-        {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
-        {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
-        {"name": "hpp_aktual", "label": "HPP Aktual Tercatat", "field": "hpp_aktual", "align": "right"},
-    ]
-    rows = [
-        {
-            "no_po": s.no_po,
-            "nama_klien": s.nama_klien,
-            "deskripsi_jasa": s.deskripsi_jasa,
-            "spesifikasi_produk": s.spesifikasi_produk or "-",
-            "sisa": f"{s.open_qty} / {s.qty_order}",
-            "deadline": s.deadline.strftime("%d-%m-%Y"),
-            "stage_ppic": s.stage_ppic,
-            "hpp_aktual": f"Rp {s.hpp_aktual:,.0f}",
-        }
-        for s in schedules
-    ]
-
-    search_ppic = ui.input("Cari No. PO / Item / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
-    tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
-    search_ppic.bind_value_to(tbl_ppic, "filter")
+    ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-1")
+    ui.label(
+        "PO dikelompokkan otomatis per Customer dari data PO Masuk (Staf 2), tanpa informasi harga jual. "
+        "Isi manual Re Schedule, Persentase Progres (%), dan Keterangan lalu Export PDF A4 Landscape."
+    ).classes("text-xs text-gray-500 mb-3")
 
     today = date.today()
-    for s in schedules:
-        is_overdue = s.deadline < today
-        border_cls = "border-rose-600" if is_overdue else "border-amber-500"
-        s_items = services.get_job_order_items(s)
-        with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
-            with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
-                with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
-                    ui.label(
-                        f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
-                    ).classes("font-semibold text-sm")
-                    dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
-                    ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
-                    _render_po_items_preview(s_items, show_prices=False)
+    default_tgl_lap = f"{today.day:02d} {pdf_gen._BULAN_ID[today.month]} {today.year}"
 
-                with ui.row().classes("items-center gap-2 flex-wrap"):
-                    gambar_fname = services.cari_gambar_kerja(s)
-                    if gambar_fname:
-                        img_url = f"/uploads/{gambar_fname}"
-                        ui.button(
-                            "Gambar Kerja",
-                            icon="image",
-                            on_click=lambda u=img_url, title=s.no_po: _open_image_dialog(u, title),
-                        ).props("size=sm color=indigo")
+    with ui.tabs().classes("w-full") as ppic_tabs:
+        tab_sched = ui.tab("Progress Schedule per Customer (PDF A4 Landscape)", icon="table_chart")
+        tab_stage = ui.tab("Update Tahap Produksi, Gambar Kerja & HPP", icon="engineering")
 
-                    stage_sel = ui.select(
-                        list(VALID_PPIC_STAGES),
-                        value=s.stage_ppic if s.stage_ppic in VALID_PPIC_STAGES else VALID_PPIC_STAGES[0],
-                        label="Tahap",
-                    ).classes("w-36").props("dense outlined")
-                    hpp_in = ui.number("Tambah Biaya HPP (Rp)", value=0, min=0).classes("w-44").props("dense outlined")
+    with ui.tab_panels(ppic_tabs, value=tab_sched).classes("w-full bg-transparent p-0"):
+        # --- TAB 1: PROGRESS SCHEDULE PER CUSTOMER ---
+        with ui.tab_panel(tab_sched).classes("p-0 pt-3"):
+            state_ppic = {"customer": "Semua Customer", "include_selesai": False}
 
-                    def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in):
-                        updated, msg = services.update_progress_ppic(
-                            user,
-                            item.id,
-                            stg.value,
-                            hpp.value if hpp.value is not None else 0.0,
-                        )
-                        ui.notify(msg, type="positive" if updated else "negative")
-                        if updated:
-                            refresh_fn("ppic_schedule")
+            with ui.expansion("Pengaturan Tanggal & Penandatangan PDF Schedule", icon="edit_note", value=False).classes(
+                "w-full bg-white shadow mb-3"
+            ):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    tgl_lap_in = ui.input("Tanggal Laporan PDF", value=default_tgl_lap).classes("w-52").props("outlined dense")
+                    ttd_gm_in = ui.input("GM. Engineering", value="Y.Susanto Dwi W").classes("w-52").props("outlined dense")
+                    ttd_ppic_in = ui.input("Engineering & PPIC", value="Anjar.S").classes("w-52").props("outlined dense")
+                    ttd_qa_in = ui.input("Quality assurance", value="Yudiamoko").classes("w-52").props("outlined dense")
 
-                    ui.button("Simpan", icon="save", on_click=simpan_ppic).props("size=sm color=primary")
+            filter_row = ui.row().classes("w-full items-center gap-3 mb-3 flex-wrap")
+            sched_container = ui.column().classes("w-full gap-4")
+
+            def render_schedule_groups():
+                grouped = services.daftar_schedule_per_customer(include_selesai=state_ppic["include_selesai"])
+                cust_options = ["Semua Customer"] + list(grouped.keys())
+                if state_ppic["customer"] not in cust_options:
+                    state_ppic["customer"] = "Semua Customer"
+
+                filter_row.clear()
+                with filter_row:
+                    cust_sel = ui.select(
+                        options=cust_options,
+                        value=state_ppic["customer"],
+                        label="Filter Customer / Perusahaan",
+                    ).classes("w-80").props("outlined dense")
+
+                    def on_cust_change(e):
+                        state_ppic["customer"] = e.value or "Semua Customer"
+                        render_schedule_groups()
+
+                    cust_sel.on_value_change(on_cust_change)
+
+                    inc_cb = ui.checkbox("Tampilkan juga PO Selesai", value=state_ppic["include_selesai"])
+
+                    def on_inc_change(e):
+                        state_ppic["include_selesai"] = bool(e.value)
+                        render_schedule_groups()
+
+                    inc_cb.on_value_change(on_inc_change)
+
+                sched_container.clear()
+                with sched_container:
+                    if not grouped:
+                        ui.label(
+                            "Belum ada PO aktif dari Staf 2. Centang 'Tampilkan juga PO Selesai' atau tunggu input PO Masuk."
+                        ).classes("text-sm text-gray-500 p-4 bg-white rounded shadow")
+                        return
+
+                    target_customers = (
+                        list(grouped.keys())
+                        if state_ppic["customer"] == "Semua Customer"
+                        else [state_ppic["customer"]]
+                    )
+
+                    for cust_name in target_customers:
+                        cust_orders = grouped.get(cust_name, [])
+                        if not cust_orders:
+                            continue
+
+                        total_items_cust = sum(len(services.get_job_order_items(o)) for o in cust_orders)
+                        # Simpan referensi input manual per PO untuk customer ini: {po_id: [(re_in, pct_in, ket_in), ...]}
+                        po_input_refs: dict[int, list[tuple]] = {}
+
+                        with ui.card().classes("w-full p-4 shadow border-t-4 border-emerald-700"):
+                            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2 mb-3"):
+                                with ui.column().classes("gap-0"):
+                                    ui.label(cust_name.upper()).classes("text-base font-bold text-slate-800")
+                                    ui.label(
+                                        f"SCHEDULE PROCESS PRODUCTION AND DELIVERY TIME — {len(cust_orders)} PO ({total_items_cust} item)"
+                                    ).classes("text-xs text-emerald-700 font-semibold")
+
+                                with ui.row().classes("gap-2 flex-wrap"):
+                                    def _save_customer_inputs(refs=po_input_refs, orders_ref=cust_orders) -> tuple[bool, list]:
+                                        saved_orders = []
+                                        for jo_obj in orders_ref:
+                                            ctrl_list = refs.get(jo_obj.id, [])
+                                            updates = [
+                                                {
+                                                    "re_schedule": r_in.value or "",
+                                                    "progress_persen": p_in.value,
+                                                    "keterangan": k_in.value or "",
+                                                }
+                                                for (r_in, p_in, k_in) in ctrl_list
+                                            ]
+                                            upd_jo, msg = services.update_ppic_item_progress(user, jo_obj.id, updates)
+                                            if not upd_jo:
+                                                ui.notify(msg, type="negative")
+                                                return False, []
+                                            saved_orders.append(upd_jo)
+                                        return True, saved_orders
+
+                                    def klik_simpan_cust(fn=_save_customer_inputs, cname=cust_name):
+                                        ok, _ = fn()
+                                        if ok:
+                                            ui.notify(f"Progres schedule '{cname}' tersimpan!", type="positive")
+
+                                    def klik_export_pdf(fn=_save_customer_inputs, cname=cust_name):
+                                        ok, fresh_orders = fn()
+                                        if not ok:
+                                            return
+                                        pdf_bytes = pdf_gen.generate_ppic_progress_schedule_pdf(
+                                            nama_customer=cname,
+                                            job_orders=fresh_orders,
+                                            tanggal_laporan=tgl_lap_in.value or default_tgl_lap,
+                                            ttd_gm=ttd_gm_in.value or "Y.Susanto Dwi W",
+                                            ttd_ppic=ttd_ppic_in.value or "Anjar.S",
+                                            ttd_qa=ttd_qa_in.value or "Yudiamoko",
+                                        )
+                                        safe_c = services.sanitize_filename_stem(cname)
+                                        ui.download(pdf_bytes, f"PROGRESS_{safe_c}_{today.strftime('%Y%m%d')}.pdf")
+                                        ui.notify(f"PDF Progress Schedule '{cname}' (A4 Landscape) berhasil diunduh!", type="positive")
+
+                                    ui.button("Simpan Progres", icon="save", color="primary", on_click=klik_simpan_cust).props("size=sm")
+                                    ui.button(
+                                        "Export PDF A4 Landscape",
+                                        icon="picture_as_pdf",
+                                        color="green",
+                                        on_click=klik_export_pdf,
+                                    ).props("size=sm")
+
+                            # Header kolom tabel schedule
+                            with ui.row().classes(
+                                "w-full items-center bg-emerald-100 text-slate-800 font-bold text-xs px-2 py-1.5 rounded-t border border-slate-300 flex-nowrap overflow-x-auto gap-2"
+                            ):
+                                ui.label("NO").classes("w-8 text-center shrink-0")
+                                ui.label("DATE OF PO").classes("w-24 text-center shrink-0")
+                                ui.label("PURCHASE ORDER").classes("w-32 text-center shrink-0")
+                                ui.label("ITEM NAME & SPESIFIKASI").classes("flex-1 min-w-[200px]")
+                                ui.label("QTY").classes("w-20 text-center shrink-0")
+                                ui.label("SCHEDULE").classes("w-24 text-center shrink-0")
+                                ui.label("RE SCHEDULE (Manual)").classes("w-32 text-center shrink-0")
+                                ui.label("PROGRES %").classes("w-24 text-center shrink-0")
+                                ui.label("KETERANGAN (Manual)").classes("w-48 shrink-0")
+
+                            # Baris PO & Item
+                            for po_idx, jo in enumerate(cust_orders, start=1):
+                                jo_items = services.get_job_order_items(jo)
+                                po_ctrls = []
+                                for item_i, it in enumerate(jo_items):
+                                    is_first = item_i == 0
+                                    spec_txt = f" — {it['spesifikasi']}" if it.get("spesifikasi") else ""
+                                    sat_txt = (it.get("satuan", "pcs") or "pcs").upper()
+                                    bg_row = "bg-white" if (po_idx % 2 == 1) else "bg-slate-50"
+
+                                    with ui.row().classes(
+                                        f"w-full items-center {bg_row} text-xs px-2 py-1.5 border-x border-b border-slate-300 flex-nowrap overflow-x-auto gap-2"
+                                    ):
+                                        ui.label(str(po_idx) if is_first else "").classes("w-8 text-center font-semibold shrink-0")
+                                        ui.label(
+                                            pdf_gen._fmt_schedule_date(jo.tanggal_po) if is_first else ""
+                                        ).classes("w-24 text-center shrink-0")
+                                        ui.label(jo.no_po if is_first else "").classes("w-32 text-center font-semibold shrink-0")
+                                        ui.label(f"{it['nama_item']}{spec_txt}").classes("flex-1 min-w-[200px]")
+                                        ui.label(f"{it['qty']} {sat_txt}").classes("w-20 text-center shrink-0")
+                                        ui.label(pdf_gen._fmt_schedule_date(jo.deadline)).classes("w-24 text-center shrink-0")
+
+                                        re_in = ui.input(
+                                            placeholder="mis. 11-Dec-26",
+                                            value=it.get("re_schedule", ""),
+                                        ).classes("w-32 shrink-0").props("outlined dense bg-color=white")
+                                        pct_in = ui.number(
+                                            placeholder="0-100",
+                                            value=it.get("progress_persen", None),
+                                            min=0,
+                                            max=100,
+                                            suffix="%",
+                                            format="%.0f",
+                                        ).classes("w-24 shrink-0").props("outlined dense bg-color=white")
+                                        ket_in = ui.input(
+                                            placeholder="Keterangan...",
+                                            value=it.get("keterangan", ""),
+                                        ).classes("w-48 shrink-0").props("outlined dense bg-color=white")
+                                        po_ctrls.append((re_in, pct_in, ket_in))
+
+                                po_input_refs[jo.id] = po_ctrls
+
+            render_schedule_groups()
+
+        # --- TAB 2: UPDATE TAHAP PRODUKSI, GAMBAR KERJA & HPP ---
+        with ui.tab_panel(tab_stage).classes("p-0 pt-3"):
+            with Session(models.engine) as session:
+                schedules = session.exec(
+                    select(JobOrder).where(JobOrder.open_qty > 0).order_by(JobOrder.deadline.asc())
+                ).all()
+
+            cols = [
+                {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+                {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+                {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
+                {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
+                {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
+                {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
+                {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
+                {"name": "hpp_aktual", "label": "HPP Aktual Tercatat", "field": "hpp_aktual", "align": "right"},
+            ]
+            rows = [
+                {
+                    "no_po": s.no_po,
+                    "nama_klien": s.nama_klien,
+                    "deskripsi_jasa": s.deskripsi_jasa,
+                    "spesifikasi_produk": s.spesifikasi_produk or "-",
+                    "sisa": f"{s.open_qty} / {s.qty_order}",
+                    "deadline": s.deadline.strftime("%d-%m-%Y"),
+                    "stage_ppic": s.stage_ppic,
+                    "hpp_aktual": f"Rp {s.hpp_aktual:,.0f}",
+                }
+                for s in schedules
+            ]
+
+            search_ppic = ui.input("Cari No. PO / Item / Spesifikasi...").classes("w-80 mb-2").props("outlined dense clearable")
+            tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
+            search_ppic.bind_value_to(tbl_ppic, "filter")
+
+            for s in schedules:
+                is_overdue = s.deadline < today
+                border_cls = "border-rose-600" if is_overdue else "border-amber-500"
+                s_items = services.get_job_order_items(s)
+                with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
+                    with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                        with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
+                            ui.label(
+                                f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
+                            ).classes("font-semibold text-sm")
+                            dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
+                            ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
+                            _render_po_items_preview(s_items, show_prices=False)
+
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            gambar_fname = services.cari_gambar_kerja(s)
+                            if gambar_fname:
+                                img_url = f"/uploads/{gambar_fname}"
+                                ui.button(
+                                    "Gambar Kerja",
+                                    icon="image",
+                                    on_click=lambda u=img_url, title=s.no_po: _open_image_dialog(u, title),
+                                ).props("size=sm color=indigo")
+
+                            stage_sel = ui.select(
+                                list(VALID_PPIC_STAGES),
+                                value=s.stage_ppic if s.stage_ppic in VALID_PPIC_STAGES else VALID_PPIC_STAGES[0],
+                                label="Tahap",
+                            ).classes("w-36").props("dense outlined")
+                            hpp_in = ui.number("Tambah Biaya HPP (Rp)", value=0, min=0).classes("w-44").props("dense outlined")
+
+                            def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in):
+                                updated, msg = services.update_progress_ppic(
+                                    user,
+                                    item.id,
+                                    stg.value,
+                                    hpp.value if hpp.value is not None else 0.0,
+                                )
+                                ui.notify(msg, type="positive" if updated else "negative")
+                                if updated:
+                                    refresh_fn("ppic_schedule")
+
+                            ui.button("Simpan", icon="save", on_click=simpan_ppic).props("size=sm color=primary")
 
 
 # --- 6. MODUL OWNER: LABA/RUGI, EXPORT EXCEL, USER & AUDIT LOG ---
@@ -2259,6 +3090,20 @@ def tampil_modul_owner(user: dict, refresh_fn):
                     value=company.rekening_bank,
                 ).classes("w-full").props("outlined dense")
 
+                ui.separator().classes("my-2")
+                ui.label("Kalibrasi Geser Posisi Cetak Form Jadi (mm) — Opsional").classes("text-xs font-bold text-slate-700")
+                ui.label(
+                    "Default sudah dikalibrasi pas di tengah A4 (Invoice otomatis +24.5 mm). "
+                    "Saat cetak dari browser/PDF, pilih Skala: 100% (Actual Size). Geser angka di bawah jika printer sedikit miring/meleset."
+                ).classes("text-[11px] text-gray-500")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    off_po_x = ui.number("PO Supplier X (mm)", value=company.offset_po_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_po_y = ui.number("PO Supplier Y (mm)", value=company.offset_po_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_sj_x = ui.number("Surat Jalan X (mm)", value=company.offset_sj_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_sj_y = ui.number("Surat Jalan Y (mm)", value=company.offset_sj_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_inv_x = ui.number("Invoice X (mm)", value=company.offset_inv_x, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+                    off_inv_y = ui.number("Invoice Y (mm)", value=company.offset_inv_y, min=-50, max=50, step=0.5).classes("w-36").props("outlined dense")
+
                 def simpan_profil():
                     updated, msg = services.update_company_profile(
                         user,
@@ -2269,13 +3114,19 @@ def tampil_modul_owner(user: dict, refresh_fn):
                             "email": comp_email.value or "",
                             "npwp": comp_npwp.value or "",
                             "rekening_bank": comp_bank.value or "",
+                            "offset_po_x": off_po_x.value if off_po_x.value is not None else 0.0,
+                            "offset_po_y": off_po_y.value if off_po_y.value is not None else 0.0,
+                            "offset_sj_x": off_sj_x.value if off_sj_x.value is not None else 0.0,
+                            "offset_sj_y": off_sj_y.value if off_sj_y.value is not None else 0.0,
+                            "offset_inv_x": off_inv_x.value if off_inv_x.value is not None else 0.0,
+                            "offset_inv_y": off_inv_y.value if off_inv_y.value is not None else 0.0,
                         },
                     )
                     ui.notify(msg, type="positive" if updated else "negative")
                     if updated:
                         refresh_fn("owner_report")
 
-                ui.button("Simpan Profil Perusahaan", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
+                ui.button("Simpan Profil & Kalibrasi", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
 
     # Manajemen Pengguna
     with ui.expansion("Manajemen Pengguna (Tambah Staf)", icon="group_add").classes("w-full bg-white shadow mt-6"):

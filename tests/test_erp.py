@@ -929,3 +929,267 @@ def test_multi_item_po_edit_delete_and_pdf(erp_env):
 
     # Owner can also delete PO Supplier
     assert services.hapus_po_supplier(owner, po_sup_ed.id)[0] is True
+
+
+# --- 11. CETAK FORM JADI (PRE-PRINTED A4 CENTERED) & TERBILANG ---
+def test_preprinted_forms_terbilang_and_calibration(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+
+    # Terbilang Indonesia accuracy
+    assert pdf_gen.terbilang_rupiah(0) == "Nol Rupiah"
+    assert pdf_gen.terbilang_rupiah(150_000) == "Seratus Lima Puluh Ribu Rupiah"
+    assert pdf_gen.terbilang_rupiah(7_936_500) == "Tujuh Juta Sembilan Ratus Tiga Puluh Enam Ribu Lima Ratus Rupiah"
+
+    # Save customer address & calibration offsets
+    services.buat_customer(owner, {"kode_klien": "CL-PRE", "nama_perusahaan": "PT Preprint", "alamat": "Kawasan Industri Bekasi Blok A1"})
+    prof, msg_p = services.update_company_profile(
+        owner,
+        {
+            "nama_perusahaan": models.DEFAULT_COMPANY_NAME,
+            "alamat": models.DEFAULT_COMPANY_ADDRESS,
+            "rekening_bank": "BCA 123-456-7890",
+            "offset_po_x": 1.5,
+            "offset_po_y": -1.0,
+            "offset_sj_x": 0.5,
+            "offset_sj_y": 0.0,
+            "offset_inv_x": -1.0,
+            "offset_inv_y": 2.0,
+        },
+    )
+    assert prof is not None, msg_p
+    assert prof.offset_inv_x == -1.0 and prof.offset_inv_y == 2.0
+
+    # Out-of-range calibration offset rejected
+    bad_prof, _ = services.update_company_profile(
+        owner,
+        {"nama_perusahaan": models.DEFAULT_COMPANY_NAME, "alamat": models.DEFAULT_COMPANY_ADDRESS, "offset_inv_x": 99.0},
+    )
+    assert bad_prof is None
+
+    jo, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-PRE-01",
+            "nama_klien": "PT Preprint",
+            "deadline": str(date.today() + timedelta(days=5)),
+            "dp_masuk": 1_000_000,
+            "items": [
+                {"nama_item": "Shaft CNC", "spesifikasi": "SUS304 Dia.32mm", "qty": 4, "satuan": "pcs", "harga_satuan": 500_000},
+                {"nama_item": "Flange", "spesifikasi": "SS400 t=12mm", "qty": 6, "satuan": "pcs", "harga_satuan": 200_000},
+            ],
+        },
+    )
+    po_sup, _ = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-PRE-01",
+            "nama_supplier": "CV Baja Preprint",
+            "kontak_supplier": "Cikarang 021-89001122",
+            "referensi_po_customer": "PO-PRE-01",
+            "jatuh_tempo": str(date.today() + timedelta(days=10)),
+            "ppn_persen": 11.0,
+            "items": [
+                {"nama_item": "AS SUS304", "spesifikasi": "Dia.35mm x 6m", "qty": 2, "satuan": "btg", "harga_satuan": 1_000_000},
+            ],
+        },
+    )
+
+    po_form_pdf = pdf_gen.generate_po_supplier_preprinted_pdf(po_sup, company=prof)
+    sj_form_pdf = pdf_gen.generate_surat_jalan_preprinted_pdf(jo, qty_kirim=4, no_pol="B 1234 XYZ", company=prof)
+    inv_form_pdf = pdf_gen.generate_invoice_preprinted_pdf(jo, ppn_persen=11.0, company=prof)
+
+    for pdf_b in (po_form_pdf, sj_form_pdf, inv_form_pdf):
+        assert pdf_b.startswith(b"%PDF-")
+        # Text-only pre-printed overlay PDFs stay ultra-lightweight (< 10 KB, no embedded logo raster!)
+        assert 500 < len(pdf_b) < 10_000
+
+
+# --- 12. PPIC PROGRESS SCHEDULE PER CUSTOMER & EXPORT PDF A4 LANDSCAPE ---
+def test_ppic_progress_schedule_per_customer_and_pdf(erp_env):
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # Staf 2 inputs multi-item POs across two customers
+    jo_a, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO 00356",
+            "nama_klien": "PT. ELANGPERDANA TYRE INDUSTRI",
+            "deadline": "2026-08-21",
+            "items": [
+                {"nama_item": "SPACER DRUM R17 JYE W 110", "spesifikasi": "SUS304", "qty": 1, "satuan": "set", "harga_satuan": 5_000_000},
+                {"nama_item": "SPACER DRUM R16 JYE W 80", "spesifikasi": "SUS304", "qty": 1, "satuan": "set", "harga_satuan": 4_500_000},
+            ],
+        },
+    )
+    jo_b, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO 00999",
+            "nama_klien": "PT. ABADI MOTOR",
+            "deadline": "2026-12-20",
+            "items": [
+                {"nama_item": "SHAFT DRIVE", "spesifikasi": "S45C", "qty": 4, "satuan": "pcs", "harga_satuan": 750_000},
+            ],
+        },
+    )
+    assert jo_a is not None and jo_b is not None
+
+    # Staf 1 cannot update PPIC item progress; invalid percentage (>100) rejected
+    denied, _ = services.update_ppic_item_progress(staf1, jo_a.id, [{"re_schedule": "11-Dec-26", "progress_persen": 60, "keterangan": "OK"}])
+    assert denied is None
+    bad_pct, _ = services.update_ppic_item_progress(ppic, jo_a.id, [{"re_schedule": "11-Dec-26", "progress_persen": 150, "keterangan": "X"}])
+    assert bad_pct is None
+
+    # PPIC fills Re Schedule, %, and Keterangan per item without changing selling prices!
+    upd, msg = services.update_ppic_item_progress(
+        ppic,
+        jo_a.id,
+        [
+            {"re_schedule": "11-Dec-26", "progress_persen": 60, "keterangan": "Welding selesai"},
+            {"re_schedule": "17-Dec-26", "progress_persen": 50, "keterangan": "Finishing CNC"},
+        ],
+    )
+    assert upd is not None, msg
+    assert upd.total_nilai_po == 9_500_000.0  # Selling price untouched!
+    items_after = services.get_job_order_items(upd)
+    assert items_after[0]["re_schedule"] == "11-Dec-26"
+    assert items_after[0]["progress_persen"] == 60
+    assert items_after[0]["keterangan"] == "Welding selesai"
+    assert items_after[1]["progress_persen"] == 50
+
+    # Grouped by customer alphabetically
+    grouped = services.daftar_schedule_per_customer()
+    assert list(grouped.keys()) == ["PT. ABADI MOTOR", "PT. ELANGPERDANA TYRE INDUSTRI"]
+
+    # Export A4 Landscape PDF for customer
+    sched_pdf = pdf_gen.generate_ppic_progress_schedule_pdf(
+        "PT. ELANGPERDANA TYRE INDUSTRI",
+        grouped["PT. ELANGPERDANA TYRE INDUSTRI"],
+        tanggal_laporan="27 November 2026",
+    )
+    assert sched_pdf.startswith(b"%PDF-")
+    assert len(sched_pdf) > 1_500
+
+
+def test_penawaran_multi_item_format_manna_and_pdf(erp_env):
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+
+    # Multi-item quotation matching PT. MANNA official format
+    sq, msg = services.buat_penawaran(
+        staf2,
+        {
+            "no_penawaran": "Ph-MANNA/0204 - VI/2026",
+            "tanggal": "2026-06-12",
+            "kota": "Bekasi",
+            "nama_klien": "PT. AKEBONO BRAKE ASTRA IND",
+            "alamat_klien": "Jl. Pegangsaan II Blok A1 Km 1,6\nKelapa Gading Jakarta Utara",
+            "pic_klien": "Bp. Kusnadi",
+            "departemen_klien": "Purchasing",
+            "items": [
+                {
+                    "item_number": "B0038/ENG/03/26",
+                    "no_cs": "CS 0449 C 26",
+                    "part_name": "MACHINE AUTO BOOT INSTALL",
+                    "type_of_work": "ASSY PART",
+                    "qty": 1,
+                    "satuan": "UNIT",
+                    "harga_satuan": 12_375_000,
+                },
+                {
+                    "item_number": "B0039/ENG/03/26",
+                    "no_cs": "CS 0450 C 26",
+                    "part_name": "JIG CHECKING CALIPER DISC BRAKE",
+                    "type_of_work": "FABRIKASI",
+                    "qty": 2,
+                    "satuan": "SET",
+                    "harga_satuan": 4_000_000,
+                },
+            ],
+            "ppn_persen": 11.0,
+            "pph23_persen": 2.0,
+            "perkiraan_penyerahan": "30 Hari setelah terima PO",
+            "masa_berlaku": "1 Minggu dari penawaran",
+            "syarat_pembayaran": "30 Hari",
+            "catatan_pajak": "Harga belum termasuk PPN 11%",
+            "nama_penandatangan": "Yohanes Susanto",
+            "tampilkan_ttd": True,
+        },
+    )
+    assert sq is not None, msg
+    items = services.get_quotation_items(sq)
+    assert len(items) == 2
+    assert sum(it["subtotal"] for it in items) == 20_375_000.0
+    assert sq.qty == 3
+    assert sq.pic_klien == "Bp. Kusnadi"
+    assert sq.departemen_klien == "Purchasing"
+    assert sq.nama_penandatangan == "Yohanes Susanto"
+
+    # Staf 1 blocked from editing/deleting quotations
+    assert services.update_penawaran(staf1, sq.id, {"no_penawaran": sq.no_penawaran, "nama_klien": sq.nama_klien, "items": items})[0] is None
+    assert not services.hapus_penawaran(staf1, sq.id)[0]
+
+    # Staf 2 adds a 3rd Part Name row via update_penawaran
+    updated, msg_u = services.update_penawaran(
+        staf2,
+        sq.id,
+        {
+            "no_penawaran": sq.no_penawaran,
+            "tanggal": "2026-06-12",
+            "kota": "Bekasi",
+            "nama_klien": sq.nama_klien,
+            "alamat_klien": sq.alamat_klien,
+            "pic_klien": sq.pic_klien,
+            "departemen_klien": sq.departemen_klien,
+            "items": [
+                *items,
+                {
+                    "item_number": "B0040/ENG/03/26",
+                    "no_cs": "CS 0451 C 26",
+                    "part_name": "SHAFT PRESISI S45C",
+                    "type_of_work": "MACHINING",
+                    "qty": 5,
+                    "satuan": "PCS",
+                    "harga_satuan": 500_000,
+                },
+            ],
+            "nama_penandatangan": "Yohanes Susanto",
+            "tampilkan_ttd": True,
+        },
+    )
+    assert updated is not None, msg_u
+    assert len(services.get_quotation_items(updated)) == 3
+    assert sum(it["subtotal"] for it in services.get_quotation_items(updated)) == 22_875_000.0
+
+    # PDF generation from saved model AND from draft dict both succeed cleanly
+    pdf_saved = pdf_gen.generate_penawaran_pdf(updated)
+    assert pdf_saved.startswith(b"%PDF-") and len(pdf_saved) > 50_000
+
+    draft_many = {
+        "no_penawaran": "Ph-MANNA/0999 - XII/2026",
+        "tanggal": "2026-12-03",
+        "nama_klien": "PT. AKEBONO BRAKE ASTRA IND",
+        "items": [
+            {
+                "item_number": f"B{i:04d}/ENG/12/26",
+                "no_cs": f"CS {i:04d} C 26",
+                "part_name": f"PRECISION PART COMPONENT #{i} FOR AUTO ASSEMBLY LINE",
+                "type_of_work": "MACHINING",
+                "qty": i,
+                "satuan": "UNIT",
+                "harga_satuan": 1_000_000,
+            }
+            for i in range(1, 26)
+        ],
+    }
+    pdf_many = pdf_gen.generate_penawaran_pdf(draft_many)
+    assert pdf_many.startswith(b"%PDF-") and len(pdf_many) > 50_000
+
+    # Delete quotation works for Staf 2
+    ok_del, _ = services.hapus_penawaran(staf2, updated.id)
+    assert ok_del
+

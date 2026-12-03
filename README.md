@@ -30,8 +30,8 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 - **Dashboard Utama**: Ringkasan PO aktif, PO selesai kirim, peringatan deadline terlewati, serta ringkasan omzet/pembayaran/laba kotor sesuai hak akses role.
 - **Master Klien (`Customer`)**: Pengelolaan data perusahaan klien (kode klien, nama, NPWP, telepon, alamat) yang terintegrasi ke form Penawaran dan PO Masuk.
 - **Penawaran & Pajak (`SalesQuotation` & `PajakPPh21`)**:
-  - Pembuatan penawaran dengan kalkulasi otomatis **Subtotal, PPN (%), PPh 23 (%), dan Total Netto**.
-  - Cetak **PDF Penawaran** dan pembatalan penawaran berstatus `Open`.
+  - **Form Penawaran Harga Resmi PT. MANNA (Staf 2 & Owner)**: Mendukung **multi-item Part Name** (`+ Tambah Part / Item` dengan kolom `NO.`, `Item Number`, `NO CS`, `Part Name`, `Type of Work`, `QTY`, `Prices`, `Amount Price`), auto-isi alamat dari Master Klien, tujuan `Kepada` / `Departemen`, serta **Preview Penawaran A4** sebelum Export PDF dengan format identik surat resmi (**Kop Surat PT. MANNA merah-hijau**, stempel `MANNA CORP` & tanda tangan **Yohanes Susanto**, syarat penyerahan/pembayaran, dan footer alamat merah Taman Galaxi).
+  - Edit & Hapus Penawaran, pembatalan penawaran berstatus `Open`, kalkulasi catatan internal **PPN (%) & PPh 23 (%)**, serta **SAP Copy-To** multi-item langsung ke Input PO Masuk.
   - Pencatatan & rekap **Pajak PPh 21** per periode (`YYYY-MM`) untuk Karyawan Tetap dan Tenaga Ahli/Borongan.
 - **Input PO Masuk & Gambar Kerja (`JobOrder` — Staf 2 & Owner)**:
   - **Multi-Item & Kolom Spesifikasi Produk**: Satu PO dapat berisi 1 atau banyak item produk/jasa sekaligus (Nama Produk/Jasa, **Spesifikasi Produk**, Qty, Satuan, Harga Satuan, Subtotal otomatis).
@@ -45,6 +45,9 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 - **Rekap Piutang Supplier & Customer (Staf 1 & Owner)**:
   - **Tab Rekap Piutang Supplier** (berdasarkan PO Supplier): ringkasan per supplier, deteksi jatuh tempo, rincian tagihan, bayar cepat & cetak PDF PO.
   - **Tab Rekap Piutang Customer** (berdasarkan PO Masuk & Invoice): ringkasan piutang per customer, deteksi overdue, rincian tagihan, catat pelunasan & cetak Invoice PDF.
+- **Cetak Form Jadi (Pre-Printed PT MANNA) & PDF Polos Kop Surat**:
+  - **Cetak Form Jadi (Pre-Printed)**: Mencetak **teks data saja** tanpa kop/garis ulang, dengan posisi terkalibrasi millimeter-presisi pas di tengah kertas **A4** agar langsung pas saat dicetak ke blangko fisik PT MANNA (**PO Supplier `211×161mm`**, **Surat Jalan `211×161mm`** beserta No. Pol & 10 baris bergaris, serta **Invoice `161×211mm`** otomatis pas di tengah A4 `+24.5 mm` lengkap dengan **PPN 11% opsional** & **Terbilang Rupiah otomatis**).
+  - Tersedia pengaturan **Kalibrasi Geser X / Y (mm)** di menu Owner (*Profil Perusahaan*) bila printer kantor perlu penyesuaian beberapa milimeter, serta tombol **PDF Kop** untuk kirim dokumen digital via Email/WhatsApp.
 - **Surat Jalan, Invoice & Pembayaran Customer (Staf 1 & Owner)**:
   - Pencatatan **DP & Pelunasan** dengan pembaruan status bayar otomatis (`Belum DP` → `DP Masuk` → `Lunas`).
   - Cetak **Surat Jalan PDF** (otomatis mengurangi `open_qty` di Schedule PPIC dan mengubah tahap menjadi `Selesai` saat sisa kirim `0`) serta **Invoice PDF**.
@@ -55,6 +58,7 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - Konsolidasi seluruh catatan Kas Harian Staf 1, input **Jurnal Akuntansi Global**, antrean **Verifikasi / Rekonsiliasi** kas harian, pemisahan saldo **Tunai vs Transfer Bank**, **Rekap per Kategori**, **Monitoring Piutang PO (AR)**, HPP Aktual, dan Pajak PPh 21 dengan filter periode (`Semua` atau `YYYY-MM`).
   - **Export Excel Akuntansi Global (`.xlsx`)** 5 sheet dan **Cetak PDF Laporan Akuntansi Global** dengan Kop Surat + Logo perusahaan.
 - **Schedule PPIC & Engineering**:
+  - **Progress Schedule per Customer (PDF A4 Landscape)**: Data PO Masuk dari Staf 2 otomatis dikelompokkan per nama customer/perusahaan (mendukung multi-item PO). PPIC/Engineering dapat mengisi manual kolom **RE SCHEDULE**, **PROGRES (%)**, dan **KETERANGAN** per item, lalu mengekspor laporan **PDF A4 Landscape** (lengkap dengan header perusahaan & blok tanda tangan `GM. Engineering`, `Engineering & PPIC`, `Quality assurance`).
   - Melihat jadwal aktif, peringatan keterlambatan deadline, dan preview Gambar Kerja.
   - Memperbarui tahap produksi (`Antrean`, `Engineering`, `Produksi`, `QC`, `Selesai`) dan mencatat tambahan biaya bahan / **HPP Aktual**.
   - **Tanpa akses harga jual / nilai PO** untuk menjaga kerahasiaan komersial.

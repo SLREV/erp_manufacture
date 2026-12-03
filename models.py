@@ -18,6 +18,9 @@ DEFAULT_COMPANY_ADDRESS = (
 )
 DEFAULT_LOGO_ASSET = "logo_manna.png"
 DEFAULT_LOGIN_BG_ASSET = "login_bg.png"
+DEFAULT_QUOTATION_HEADER_ASSET = "kop_penawaran_header.png"
+DEFAULT_QUOTATION_FOOTER_ASSET = "kop_penawaran_footer.png"
+DEFAULT_QUOTATION_SIG_ASSET = "ttd_yohanes_susanto.png"
 
 
 # --- Konfigurasi Direktori Data (Lintas Platform & Ramah PyInstaller) ---
@@ -185,6 +188,13 @@ class CompanyProfile(SQLModel, table=True):
     npwp: str = ""
     rekening_bank: str = ""
     logo_filename: str = ""  # Jika kosong, otomatis memakai assets/logo_manna.png
+    # Kalibrasi geser posisi cetak form jadi (mm) jika printer kantor bergeser beberapa mm
+    offset_po_x: float = 0.0
+    offset_po_y: float = 0.0
+    offset_sj_x: float = 0.0
+    offset_sj_y: float = 0.0
+    offset_inv_x: float = 0.0
+    offset_inv_y: float = 0.0
 
 
 # --- 3. Master Business Partner (Klien) ---
@@ -202,13 +212,24 @@ class SalesQuotation(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     no_penawaran: str = Field(unique=True, index=True)
     tanggal: date = Field(default_factory=date.today)
+    kota: str = "Bekasi"
     nama_klien: str
+    alamat_klien: str = ""
+    pic_klien: str = ""
+    departemen_klien: str = ""
     deskripsi_jasa: str
+    items_json: str = "[]"  # JSON: [{item_number, no_cs, part_name, type_of_work, qty, satuan, harga_satuan, subtotal}]
     qty: int
     harga_satuan: float
     ppn_persen: float = 11.0
     pph23_persen: float = 2.0
     total_netto: float
+    perkiraan_penyerahan: str = "30 Hari setelah terima PO"
+    masa_berlaku: str = "1 Minggu dari penawaran"
+    syarat_pembayaran: str = "30 Hari"
+    catatan_pajak: str = "Harga belum termasuk PPN 11%"
+    nama_penandatangan: str = "Yohanes Susanto"
+    tampilkan_ttd: bool = True
     status: str = "Open"  # 'Open', 'Converted to PO', 'Canceled'
 
 
@@ -310,6 +331,14 @@ def resolve_company_logo_path(profile: Optional[CompanyProfile] = None) -> Optio
 def _migrate_schema(target_engine) -> None:
     """Migrasi ringan dan aman untuk database lama agar kolom baru otomatis ditambahkan."""
     migrations = {
+        "companyprofile": [
+            ("offset_po_x", "REAL DEFAULT 0.0"),
+            ("offset_po_y", "REAL DEFAULT 0.0"),
+            ("offset_sj_x", "REAL DEFAULT 0.0"),
+            ("offset_sj_y", "REAL DEFAULT 0.0"),
+            ("offset_inv_x", "REAL DEFAULT 0.0"),
+            ("offset_inv_y", "REAL DEFAULT 0.0"),
+        ],
         "joborder": [
             ("gambar_kerja", "VARCHAR DEFAULT ''"),
             ("spesifikasi_produk", "TEXT DEFAULT ''"),
@@ -318,6 +347,19 @@ def _migrate_schema(target_engine) -> None:
         "purchaseordersupplier": [
             ("spesifikasi_produk", "TEXT DEFAULT ''"),
             ("items_json", "TEXT DEFAULT '[]'"),
+        ],
+        "salesquotation": [
+            ("kota", "VARCHAR DEFAULT 'Bekasi'"),
+            ("alamat_klien", "TEXT DEFAULT ''"),
+            ("pic_klien", "VARCHAR DEFAULT ''"),
+            ("departemen_klien", "VARCHAR DEFAULT ''"),
+            ("items_json", "TEXT DEFAULT '[]'"),
+            ("perkiraan_penyerahan", "VARCHAR DEFAULT '30 Hari setelah terima PO'"),
+            ("masa_berlaku", "VARCHAR DEFAULT '1 Minggu dari penawaran'"),
+            ("syarat_pembayaran", "VARCHAR DEFAULT '30 Hari'"),
+            ("catatan_pajak", "VARCHAR DEFAULT 'Harga belum termasuk PPN 11%'"),
+            ("nama_penandatangan", "VARCHAR DEFAULT 'Yohanes Susanto'"),
+            ("tampilkan_ttd", "BOOLEAN DEFAULT 1"),
         ],
     }
     with target_engine.begin() as conn:

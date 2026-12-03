@@ -97,6 +97,11 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             assert bg_resp.status_code == 200
             assert bg_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
 
+            for q_kind in ("header", "footer", "signature"):
+                q_resp = await user.http_client.get(f"/quotation-asset/{q_kind}")
+                assert q_resp.status_code == 200
+                assert q_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
             await user.open("/")
             await user.should_see("PT MANNA ENGINEERING TEKNIK INDONESIA")
 
@@ -119,6 +124,11 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Penawaran & Pajak").click()
             await user.should_see("Modul Administrasi Pajak & Penawaran")
+            await user.should_see("+ Tambah Part / Item")
+            await user.should_see("Preview Penawaran")
+            user.find("Preview Penawaran").click()
+            await user.should_see("Preview Penawaran Harga")
+            user.find("Tutup Preview").click()
 
             user.find("Input PO Masuk").click()
             await user.should_see("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)")
@@ -131,6 +141,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("PO Supplier").click()
             await user.should_see("Modul Purchase Order (PO) ke Supplier (Staf 1)")
             await user.should_see("+ Tambah Item")
+            await user.should_see("Cetak Form Jadi")
             await user.should_see("Edit PO")
             await user.should_see("Hapus PO")
             await user.should_see("PO-SUP-UI-1")
@@ -140,6 +151,8 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Surat Jalan & Invoice").click()
             await user.should_see("Modul Surat Jalan, Invoice & Pembayaran Customer (Staf 1)")
+            await user.should_see("Surat Jalan (Form Jadi)")
+            await user.should_see("Invoice (Form Jadi)")
             await user.should_see("PO-UI-1")
 
             user.find("Schedule PPIC & Gambar").click()
@@ -200,6 +213,8 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Schedule PPIC & Gambar").click()
             await user.should_see("Jadwal Produksi & Engineering (PPIC)")
+            await user.should_see("Export PDF A4 Landscape")
+            await user.should_see("PT UI TEST")
             await user.should_not_see("1,234,567")
             await user.should_not_see("6,172,835")
 
