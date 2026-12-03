@@ -44,6 +44,15 @@ async def serve_company_logo():
     return FileResponse(logo_path, headers={"Cache-Control": "no-cache"})
 
 
+# --- Endpoint Background Halaman Login ---
+@app.get("/login-bg")
+async def serve_login_bg():
+    bg_path = models.resolve_asset_path(models.DEFAULT_LOGIN_BG_ASSET)
+    if not bg_path.is_file():
+        raise HTTPException(status_code=404, detail="Background halaman login tidak ditemukan")
+    return FileResponse(bg_path, headers={"Cache-Control": "no-cache"})
+
+
 # --- Endpoint Aman untuk Gambar Kerja (Wajib Login & Bebas Path Traversal) ---
 @app.get("/uploads/{filename}")
 async def serve_upload(filename: str):
@@ -122,8 +131,15 @@ def login_page():
             ui.notify("Username atau Password salah!", type="negative")
 
     company = services.get_company_profile()
-    with ui.column().classes("w-full min-h-screen items-center justify-center bg-slate-100 p-4"):
-        with ui.card().classes("w-full max-w-sm p-8 shadow-xl rounded-2xl"):
+    ui.query(".nicegui-content").classes("p-0 m-0")
+    bg_style = (
+        "background-image: linear-gradient(rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.45)), url('/login-bg');"
+        "background-size: cover; background-position: center; background-repeat: no-repeat;"
+    )
+    with ui.column().classes("w-full min-h-screen items-center justify-center p-4").style(bg_style):
+        with ui.card().classes(
+            "w-full max-w-sm p-8 shadow-2xl rounded-2xl bg-white/95 backdrop-blur-sm border border-white/60"
+        ):
             ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
             ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
             ui.label("MANNA-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
