@@ -126,7 +126,8 @@ def login_page():
             ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
             ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
             ui.label("MINI-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
-            ui.label("Sistem Job Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
+            ui.label("Sistem Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
+            ui.label("By Anjar.s").classes("text-xs text-gray-500 text-center w-full mb-4")
             u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
             p_in = ui.input(
                 "Password",
@@ -136,7 +137,6 @@ def login_page():
             u_in.on("keydown.enter", handle_login)
             p_in.on("keydown.enter", handle_login)
             ui.button("MASUK SISTEM", on_click=handle_login).classes("w-full mt-6 bg-blue-600 text-white font-bold")
-            ui.label("By Anjar.s").classes("text-xs text-gray-500 text-center w-full mb-4")
 
 # --- APLIKASI UTAMA ---
 @ui.page("/")
