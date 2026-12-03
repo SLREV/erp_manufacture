@@ -1,51 +1,238 @@
-from fpdf import FPDF
 from datetime import date
+from fpdf import FPDF, XPos, YPos
+
+_UNICODE_REPLACEMENTS = {
+    "\u00d8": "Dia.",   # Ø
+    "\u00f8": "dia.",   # ø
+    "\u00d7": "x",      # ×
+    "\u00b1": "+/-",    # ±
+    "\u00b0": " deg",   # °
+    "\u2013": "-",      # –
+    "\u2014": "-",      # —
+    "\u2018": "'",      # ‘
+    "\u2019": "'",      # ’
+    "\u201c": '"',      # “
+    "\u201d": '"',      # ”
+    "\u2022": "-",      # •
+    "\u2264": "<=",     # ≤
+    "\u2265": ">=",     # ≥
+}
+
+
+def _safe_text(value) -> str:
+    """Konversi teks agar aman dirender oleh font Helvetica standar (Latin-1)."""
+    text = str(value if value is not None else "")
+    for src, dst in _UNICODE_REPLACEMENTS.items():
+        text = text.replace(src, dst)
+    return text.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _fmt_date(value) -> str:
+    if isinstance(value, date):
+        return value.strftime("%d-%m-%Y")
+    return _safe_text(value)
+
+
+def _fmt_rp(amount: float) -> str:
+    return f"Rp {float(amount or 0.0):,.0f}"
+
+
+def _render_header(pdf: FPDF, title: str) -> None:
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.cell(
+        0,
+        10,
+        _safe_text(f"{title} - PT JASA MANUFAKTUR PRESISI"),
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+        align="C",
+    )
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(
+        0,
+        6,
+        f"Tanggal Cetak: {date.today().strftime('%d-%m-%Y')}",
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+        align="C",
+    )
+    pdf.ln(6)
+
+
+def _render_row_with_wrapping(pdf: FPDF, desc: str, desc_w: float, rest_cells: list[tuple[float, str, str]]) -> None:
+    """Render satu baris tabel dengan deskripsi yang otomatis membungkus (word-wrap)."""
+    x_start = pdf.get_x()
+    y_start = pdf.get_y()
+    line_h = 6
+
+    pdf.multi_cell(desc_w, line_h, _safe_text(desc), border=1, align="L")
+    y_end = pdf.get_y()
+    row_h = max(y_end - y_start, line_h)
+
+    x_curr = x_start + desc_w
+    for width, text_val, align in rest_cells:
+        pdf.set_xy(x_curr, y_start)
+        pdf.cell(width, row_h, _safe_text(text_val), border=1, align=align)
+        x_curr += width
+
+    pdf.set_xy(x_start, y_start + row_h)
+
 
 def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0) -> bytes:
-    pdf = FPDF()
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, f"{jenis.upper()} - PT JASA MANUFAKTUR PRESISI", ln=True, align="C")
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, f"Tanggal Cetak: {date.today().strftime('%d-%m-%Y')}", ln=True, align="C")
-    pdf.ln(8)
+    jenis_norm = (jenis or "").strip().upper()
+    if jenis_norm not in {"SURAT JALAN", "INVOICE"}:
+        raise ValueError(f"Jenis dokumen tidak didukung: {jenis}")
 
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(45, 7, "Nomor PO / SPK", 0)
-    pdf.cell(0, 7, f": {jo.no_po}", ln=True)
-    pdf.cell(45, 7, "Kepada Klien", 0)
-    pdf.cell(0, 7, f": {jo.nama_klien}", ln=True)
-    pdf.cell(45, 7, "Deadline", 0)
-    pdf.cell(0, 7, f": {jo.deadline}", ln=True)
-    pdf.ln(6)
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    _render_header(pdf, jenis_norm)
+
+    # Informasi PO
+    pdf.set_font("Helvetica", "B", 10)
+    meta_rows = [
+        ("Nomor PO / SPK", jo.no_po),
+        ("Kepada Klien", jo.nama_klien),
+        ("Tanggal PO", _fmt_date(getattr(jo, "tanggal_po", date.today()))),
+        ("Deadline", _fmt_date(jo.deadline)),
+    ]
+    if jenis_norm == "INVOICE":
+        meta_rows.append(("Status Bayar", getattr(jo, "status_bayar", "-")))
+
+    for label, val in meta_rows:
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(45, 7, _safe_text(label), border=0)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 7, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(5)
 
     # Header Tabel
     pdf.set_fill_color(230, 235, 245)
     pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(95, 8, "Deskripsi Pekerjaan / Jasa", 1, 0, "L", True)
-    pdf.cell(30, 8, "Qty", 1, 0, "C", True)
-    if jenis == "INVOICE":
-        pdf.cell(30, 8, "Harga Satuan", 1, 0, "R", True)
-        pdf.cell(35, 8, "Total", 1, 1, "R", True)
+    if jenis_norm == "INVOICE":
+        pdf.cell(90, 8, "Deskripsi Pekerjaan / Jasa", border=1, align="L", fill=True)
+        pdf.cell(25, 8, "Qty", border=1, align="C", fill=True)
+        pdf.cell(35, 8, "Harga Satuan", border=1, align="R", fill=True)
+        pdf.cell(40, 8, "Total", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     else:
-        pdf.cell(65, 8, "Keterangan", 1, 1, "C", True)
+        pdf.cell(95, 8, "Deskripsi Pekerjaan / Jasa", border=1, align="L", fill=True)
+        pdf.cell(30, 8, "Qty Kirim", border=1, align="C", fill=True)
+        pdf.cell(65, 8, "Keterangan", border=1, align="C", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     # Isi Tabel
     pdf.set_font("Helvetica", "", 10)
-    qty_tampil = qty_kirim if jenis == "SURAT JALAN" else jo.qty_order
-    pdf.cell(95, 8, jo.deskripsi_jasa[:45], 1)
-    pdf.cell(30, 8, str(qty_tampil), 1, 0, "C")
-    if jenis == "INVOICE":
-        pdf.cell(30, 8, f"{jo.harga_satuan:,.0f}", 1, 0, "R")
-        pdf.cell(35, 8, f"{jo.total_nilai_po:,.0f}", 1, 1, "R")
-        pdf.ln(4)
+    if jenis_norm == "INVOICE":
+        _render_row_with_wrapping(
+            pdf,
+            jo.deskripsi_jasa,
+            90,
+            [
+                (25, str(jo.qty_order), "C"),
+                (35, f"{jo.harga_satuan:,.0f}", "R"),
+                (40, f"{jo.total_nilai_po:,.0f}", "R"),
+            ],
+        )
+        pdf.ln(5)
+        sisa_tagihan = max(0.0, float(jo.total_nilai_po) - float(jo.dp_masuk))
         pdf.set_font("Helvetica", "B", 10)
-        sisa_tagihan = jo.total_nilai_po - jo.dp_masuk
-        pdf.cell(155, 7, "DP Masuk :", 0, 0, "R")
-        pdf.cell(35, 7, f"Rp {jo.dp_masuk:,.0f}", 0, 1, "R")
-        pdf.cell(155, 7, "Sisa Tagihan :", 0, 0, "R")
-        pdf.cell(35, 7, f"Rp {sisa_tagihan:,.0f}", 0, 1, "R")
+        pdf.cell(150, 7, "Total Nilai PO :", border=0, align="R")
+        pdf.cell(40, 7, _fmt_rp(jo.total_nilai_po), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(150, 7, "Pembayaran / DP Masuk :", border=0, align="R")
+        pdf.cell(40, 7, _fmt_rp(jo.dp_masuk), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.cell(150, 7, "Sisa Tagihan :", border=0, align="R")
+        pdf.cell(40, 7, _fmt_rp(sisa_tagihan), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+        pdf.ln(14)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(120, 6, "", border=0)
+        pdf.cell(70, 6, "Hormat Kami,", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.ln(16)
+        pdf.cell(120, 6, "", border=0)
+        pdf.cell(70, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     else:
-        pdf.cell(65, 8, f"Sisa Belum Kirim: {jo.open_qty} unit", 1, 1, "C")
+        qty_tampil = int(qty_kirim) if qty_kirim > 0 else int(jo.qty_order)
+        ket = f"Order: {jo.qty_order} | Sisa Belum Kirim: {jo.open_qty} unit"
+        _render_row_with_wrapping(
+            pdf,
+            jo.deskripsi_jasa,
+            95,
+            [
+                (30, f"{qty_tampil} unit", "C"),
+                (65, ket, "C"),
+            ],
+        )
+        pdf.ln(16)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(95, 6, "Diserahkan Oleh (Pengirim),", border=0, align="C")
+        pdf.cell(95, 6, "Diterima Oleh (Klien),", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.ln(18)
+        pdf.cell(95, 6, "( ________________________ )", border=0, align="C")
+        pdf.cell(95, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    return bytes(pdf.output())
+
+
+def generate_penawaran_pdf(sq) -> bytes:
+    """Cetak PDF Penawaran Harga (Sales Quotation) beserta rincian PPN & PPh 23."""
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    _render_header(pdf, "PENAWARAN HARGA (QUOTATION)")
+
+    meta_rows = [
+        ("No. Penawaran", sq.no_penawaran),
+        ("Tanggal", _fmt_date(getattr(sq, "tanggal", date.today()))),
+        ("Kepada Klien", sq.nama_klien),
+        ("Status", sq.status),
+    ]
+    for label, val in meta_rows:
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(45, 7, _safe_text(label), border=0)
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 7, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(5)
+
+    subtotal = round(sq.qty * sq.harga_satuan, 2)
+    ppn = round(subtotal * (sq.ppn_persen / 100.0), 2)
+    pph23 = round(subtotal * (sq.pph23_persen / 100.0), 2)
+
+    pdf.set_fill_color(230, 235, 245)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(90, 8, "Deskripsi Pekerjaan / Jasa", border=1, align="L", fill=True)
+    pdf.cell(25, 8, "Qty", border=1, align="C", fill=True)
+    pdf.cell(35, 8, "Harga Satuan", border=1, align="R", fill=True)
+    pdf.cell(40, 8, "Subtotal", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.set_font("Helvetica", "", 10)
+    _render_row_with_wrapping(
+        pdf,
+        sq.deskripsi_jasa,
+        90,
+        [
+            (25, str(sq.qty), "C"),
+            (35, f"{sq.harga_satuan:,.0f}", "R"),
+            (40, f"{subtotal:,.0f}", "R"),
+        ],
+    )
+    pdf.ln(5)
+
+    summary_rows = [
+        ("Subtotal :", _fmt_rp(subtotal)),
+        (f"PPN ({sq.ppn_persen:g}%) :", _fmt_rp(ppn)),
+        (f"Potongan PPh 23 ({sq.pph23_persen:g}%) :", f"- {_fmt_rp(pph23)}"),
+        ("Total Netto :", _fmt_rp(sq.total_netto)),
+    ]
+    for idx, (lbl, val) in enumerate(summary_rows):
+        pdf.set_font("Helvetica", "B" if idx == len(summary_rows) - 1 else "", 10)
+        pdf.cell(150, 7, _safe_text(lbl), border=0, align="R")
+        pdf.cell(40, 7, _safe_text(val), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.ln(14)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(120, 6, "", border=0)
+    pdf.cell(70, 6, "Hormat Kami,", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(16)
+    pdf.cell(120, 6, "", border=0)
+    pdf.cell(70, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     return bytes(pdf.output())

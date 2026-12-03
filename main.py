@@ -1,350 +1,1009 @@
 import os
-import shutil
 from datetime import date
-from nicegui import ui, app
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
+from nicegui import app, ui
 from sqlmodel import Session, select
-from models import engine, init_database, SalesQuotation, JobOrder, AuditLog
-import services
+
+import models
 import pdf_gen
+import services
+from models import (
+    AuditLog,
+    Customer,
+    JobOrder,
+    PajakPPh21,
+    SalesQuotation,
+    User,
+    VALID_PPH21_CATEGORIES,
+    VALID_PPIC_STAGES,
+    VALID_ROLES,
+    get_storage_secret,
+    init_database,
+)
 
 init_database()
 
-# Folder khusus menyimpan gambar kerja / lampiran PO
-UPLOAD_DIR = "C:/DataERP/uploads"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
-app.add_static_files('/uploads', UPLOAD_DIR)
+
+# --- Endpoint Aman untuk Gambar Kerja (Wajib Login & Bebas Path Traversal) ---
+@app.get("/uploads/{filename}")
+async def serve_upload(filename: str):
+    if not app.storage.user.get("auth"):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    clean_name = os.path.basename(filename)
+    if not clean_name or clean_name != filename or ".." in filename:
+        raise HTTPException(status_code=400, detail="Nama file tidak valid")
+
+    upload_root = Path(models.UPLOAD_DIR).resolve()
+    target = (upload_root / clean_name).resolve()
+    if not target.is_relative_to(upload_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="File tidak ditemukan")
+
+    return FileResponse(target)
 
 
-@ui.page('/login')
+def _download_filename(prefix: str, doc_no: str, ext: str = "pdf") -> str:
+    safe_no = services.sanitize_filename_stem(doc_no)
+    return f"{prefix}_{safe_no}.{ext}"
+
+
+def _open_image_dialog(url: str, title: str) -> None:
+    with ui.dialog() as dlg, ui.card().classes("p-4 w-full max-w-3xl"):
+        with ui.row().classes("w-full justify-between items-center mb-2"):
+            ui.label(f"Gambar Kerja: {title}").classes("font-bold text-base")
+            ui.button(icon="close", on_click=dlg.close).props("flat round dense")
+        ui.image(url).classes("w-full max-h-[70vh] object-contain rounded border")
+        with ui.row().classes("w-full justify-end gap-2 mt-3"):
+            ui.button(
+                "Buka di Tab Baru",
+                icon="open_in_new",
+                on_click=lambda: ui.navigate.to(url, new_tab=True),
+            ).props("flat color=primary")
+            ui.button("Tutup", on_click=dlg.close).props("color=slate")
+    dlg.open()
+
+
+def _open_change_password_dialog(user: dict) -> None:
+    with ui.dialog() as dlg, ui.card().classes("p-6 w-96"):
+        ui.label("Ganti Password").classes("text-lg font-bold mb-3")
+        old_p = ui.input("Password Lama", password=True, password_toggle_button=True).classes("w-full").props("outlined dense")
+        new_p = ui.input("Password Baru (min. 4 karakter)", password=True, password_toggle_button=True).classes("w-full mt-2").props("outlined dense")
+        conf_p = ui.input("Konfirmasi Password Baru", password=True, password_toggle_button=True).classes("w-full mt-2").props("outlined dense")
+
+        def submit_pwd():
+            if new_p.value != conf_p.value:
+                ui.notify("Konfirmasi password baru tidak cocok!", type="warning")
+                return
+            ok, msg = services.ganti_password(user, old_p.value or "", new_p.value or "")
+            ui.notify(msg, type="positive" if ok else "negative")
+            if ok:
+                dlg.close()
+
+        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+            ui.button("Batal", on_click=dlg.close).props("flat")
+            ui.button("Simpan", on_click=submit_pwd).props("color=primary")
+    dlg.open()
+
+
+# --- HALAMAN LOGIN ---
+@ui.page("/login")
 def login_page():
+    if app.storage.user.get("auth"):
+        ui.navigate.to("/")
+        return
+
     def handle_login():
-        user = services.login_user(u_in.value, p_in.value)
+        user = services.login_user(u_in.value or "", p_in.value or "")
         if user:
-            app.storage.user.update({'auth': True, **user})
-            ui.navigate.to('/')
+            app.storage.user.clear()
+            app.storage.user.update({"auth": True, **user})
+            ui.navigate.to("/")
         else:
-            ui.notify('Username atau Password salah!', type='negative')
+            ui.notify("Username atau Password salah!", type="negative")
 
-    with ui.column().classes('w-full h-screen items-center justify-center bg-slate-100'):
-        with ui.card().classes('w-96 p-8 shadow-xl rounded-2xl'):
-            ui.icon('precision_manufacturing', size='48px').classes('text-blue-600 self-center')
-            ui.label('MINI-ERP MANUFAKTUR').classes('text-xl font-bold text-center w-full mt-2')
-            ui.label('Sistem Job Order & Produksi').classes('text-xs text-gray-500 text-center w-full mb-4')
-            u_in = ui.input('Username').classes('w-full').props('outlined dense')
-            p_in = ui.input('Password', password=True, password_toggle_button=True).classes('w-full mt-2').props('outlined dense')
-            p_in.on('keydown.enter', handle_login)
-            ui.button('MASUK SISTEM', on_click=handle_login).classes('w-full mt-6 bg-blue-600 text-white font-bold')
+    with ui.column().classes("w-full min-h-screen items-center justify-center bg-slate-100 p-4"):
+        with ui.card().classes("w-full max-w-sm p-8 shadow-xl rounded-2xl"):
+            ui.icon("precision_manufacturing", size="48px").classes("text-blue-600 self-center")
+            ui.label("MINI-ERP MANUFAKTUR").classes("text-xl font-bold text-center w-full mt-2")
+            ui.label("Sistem Job Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
+            u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
+            p_in = ui.input(
+                "Password",
+                password=True,
+                password_toggle_button=True,
+            ).classes("w-full mt-2").props("outlined dense")
+            u_in.on("keydown.enter", handle_login)
+            p_in.on("keydown.enter", handle_login)
+            ui.button("MASUK SISTEM", on_click=handle_login).classes("w-full mt-6 bg-blue-600 text-white font-bold")
 
 
-@ui.page('/')
+# --- APLIKASI UTAMA ---
+@ui.page("/")
 def main_app():
-    if not app.storage.user.get('auth'):
-        ui.navigate.to('/login')
+    if not app.storage.user.get("auth"):
+        ui.navigate.to("/login")
         return
 
     user = dict(app.storage.user)
-    role = user['role']
+    role = user.get("role", "")
 
-    with ui.header().classes('bg-slate-900 text-white items-center justify-between px-6'):
-        ui.label('ERP JOB ORDER (SAP-FLOW)').classes('font-bold text-lg')
-        with ui.row().classes('items-center gap-3'):
-            ui.badge(role.upper(), color='blue')
-            ui.label(user['nama']).classes('text-sm')
-            ui.button('Logout', on_click=lambda: (app.storage.user.clear(), ui.navigate.to('/login'))).props('flat color=white size=sm')
+    with ui.header().classes("bg-slate-900 text-white items-center justify-between px-6"):
+        with ui.row().classes("items-center gap-3"):
+            ui.icon("precision_manufacturing", size="26px").classes("text-blue-400")
+            ui.label("ERP JOB ORDER (SAP-FLOW)").classes("font-bold text-lg")
+        with ui.row().classes("items-center gap-3"):
+            ui.badge(role.upper(), color="blue")
+            ui.label(user.get("nama", user.get("username", ""))).classes("text-sm")
+            ui.button(
+                "Password",
+                icon="key",
+                on_click=lambda: _open_change_password_dialog(user),
+            ).props("flat color=white size=sm")
+            ui.button(
+                "Logout",
+                icon="logout",
+                on_click=lambda: (app.storage.user.clear(), ui.navigate.to("/login")),
+            ).props("flat color=white size=sm")
 
-    content_area = ui.column().classes('p-6 w-full')
+    content_area = ui.column().classes("p-6 w-full max-w-7xl mx-auto")
+
+    page_permissions = {
+        "dashboard": ("owner", "sales", "pajak", "ppic"),
+        "master_klien": ("owner", "sales", "pajak"),
+        "pajak_penawaran": ("owner", "pajak"),
+        "sales_po": ("owner", "sales"),
+        "ppic_schedule": ("owner", "ppic"),
+        "owner_report": ("owner",),
+    }
 
     def render_page(page_name: str):
+        allowed = page_permissions.get(page_name, ())
+        if role not in allowed:
+            ui.notify("Akses ditolak untuk modul ini.", type="negative")
+            page_name = "dashboard"
+
         content_area.clear()
         with content_area:
-            if page_name == 'dashboard':
+            if page_name == "dashboard":
                 tampil_dashboard(role, user)
-            elif page_name == 'pajak_penawaran':
+            elif page_name == "master_klien":
+                tampil_modul_klien(user, render_page)
+            elif page_name == "pajak_penawaran":
                 tampil_modul_pajak(user, render_page)
-            elif page_name == 'sales_po':
+            elif page_name == "sales_po":
                 tampil_modul_sales(user, render_page)
-            elif page_name == 'ppic_schedule':
+            elif page_name == "ppic_schedule":
                 tampil_modul_ppic(user, render_page)
-            elif page_name == 'owner_report':
+            elif page_name == "owner_report":
                 tampil_modul_owner(user, render_page)
 
-    with ui.left_drawer().classes('bg-slate-50 border-r p-4'):
-        ui.label('MODUL ERP').classes('text-xs font-bold text-gray-400 mb-2')
-        ui.button('Dashboard Utama', icon='dashboard', on_click=lambda: render_page('dashboard')).props('flat align=left').classes('w-full')
-        if role in ['owner', 'pajak']:
-            ui.button('Penawaran & Pajak', icon='request_quote', on_click=lambda: render_page('pajak_penawaran')).props('flat align=left').classes('w-full')
-        if role in ['owner', 'sales']:
-            ui.button('PO Masuk & Surat Jalan', icon='local_shipping', on_click=lambda: render_page('sales_po')).props('flat align=left').classes('w-full')
-        if role in ['owner', 'ppic']:
-            ui.button('Schedule PPIC & Gambar', icon='engineering', on_click=lambda: render_page('ppic_schedule')).props('flat align=left').classes('w-full')
-        if role == 'owner':
-            ui.button('Laba/Rugi & Audit Log', icon='analytics', on_click=lambda: render_page('owner_report')).props('flat align=left color=green').classes('w-full')
+    with ui.left_drawer(value=True).classes("bg-slate-50 border-r p-4"):
+        ui.label("MODUL ERP").classes("text-xs font-bold text-gray-400 mb-2")
+        ui.button(
+            "Dashboard Utama",
+            icon="dashboard",
+            on_click=lambda: render_page("dashboard"),
+        ).props("flat align=left").classes("w-full")
+        if role in ("owner", "sales", "pajak"):
+            ui.button(
+                "Master Klien",
+                icon="business",
+                on_click=lambda: render_page("master_klien"),
+            ).props("flat align=left").classes("w-full")
+        if role in ("owner", "pajak"):
+            ui.button(
+                "Penawaran & Pajak",
+                icon="request_quote",
+                on_click=lambda: render_page("pajak_penawaran"),
+            ).props("flat align=left").classes("w-full")
+        if role in ("owner", "sales"):
+            ui.button(
+                "PO Masuk & Surat Jalan",
+                icon="local_shipping",
+                on_click=lambda: render_page("sales_po"),
+            ).props("flat align=left").classes("w-full")
+        if role in ("owner", "ppic"):
+            ui.button(
+                "Schedule PPIC & Gambar",
+                icon="engineering",
+                on_click=lambda: render_page("ppic_schedule"),
+            ).props("flat align=left").classes("w-full")
+        if role == "owner":
+            ui.button(
+                "Laba/Rugi & Audit Log",
+                icon="analytics",
+                on_click=lambda: render_page("owner_report"),
+            ).props("flat align=left color=green").classes("w-full")
 
-    render_page('dashboard')
+    render_page("dashboard")
 
 
 # --- 1. DASHBOARD ---
-def tampil_dashboard(role, user):
-    ui.label(f"Selamat Datang, {user['nama']}").classes('text-2xl font-bold text-slate-800')
-    with Session(engine) as session:
+def tampil_dashboard(role: str, user: dict):
+    ui.label(f"Selamat Datang, {user['nama']}").classes("text-2xl font-bold text-slate-800")
+    ui.label(f"Tanggal sistem: {date.today().strftime('%d-%m-%Y')}").classes("text-xs text-gray-500 mb-4")
+
+    with Session(models.engine) as session:
         all_po = session.exec(select(JobOrder)).all()
-        aktif = [p for p in all_po if p.open_qty > 0]
-        total_omzet = sum(p.total_nilai_po for p in all_po)
-        total_hpp = sum(p.hpp_aktual for p in all_po)
+        open_sq = session.exec(select(SalesQuotation).where(SalesQuotation.status == "Open")).all()
 
-    with ui.row().classes('w-full gap-4 mt-4'):
-        with ui.card().classes('p-4 w-64 border-l-4 border-blue-600'):
-            ui.label('PO / Schedule Aktif').classes('text-xs text-gray-500')
-            ui.label(f"{len(aktif)} Order").classes('text-2xl font-bold')
-        if role in ['owner', 'sales', 'pajak']:
-            with ui.card().classes('p-4 w-64 border-l-4 border-indigo-600'):
-                ui.label('Total Nilai PO').classes('text-xs text-gray-500')
-                ui.label(f"Rp {total_omzet:,.0f}").classes('text-2xl font-bold')
-        if role == 'owner':
-            with ui.card().classes('p-4 w-64 border-l-4 border-emerald-600'):
-                ui.label('Laba Kotor (Omzet - HPP Aktual)').classes('text-xs text-gray-500')
-                ui.label(f"Rp {(total_omzet - total_hpp):,.0f}").classes('text-2xl font-bold text-emerald-700')
+    today = date.today()
+    aktif = [p for p in all_po if p.open_qty > 0]
+    selesai = [p for p in all_po if p.open_qty == 0]
+    overdue = [p for p in aktif if p.deadline < today]
+    total_omzet = sum(p.total_nilai_po for p in all_po)
+    total_dp = sum(p.dp_masuk for p in all_po)
+    total_hpp = sum(p.hpp_aktual for p in all_po)
+
+    with ui.row().classes("w-full gap-4 flex-wrap"):
+        with ui.card().classes("p-4 w-60 border-l-4 border-blue-600"):
+            ui.label("PO / Schedule Aktif").classes("text-xs text-gray-500")
+            ui.label(f"{len(aktif)} Order").classes("text-2xl font-bold")
+        with ui.card().classes("p-4 w-60 border-l-4 border-emerald-500"):
+            ui.label("PO Selesai Kirim").classes("text-xs text-gray-500")
+            ui.label(f"{len(selesai)} Order").classes("text-2xl font-bold")
+        with ui.card().classes("p-4 w-60 border-l-4 border-rose-500"):
+            ui.label("Melewati Deadline").classes("text-xs text-gray-500")
+            ui.label(f"{len(overdue)} Order").classes("text-2xl font-bold text-rose-600" if overdue else "text-2xl font-bold")
+
+        # Data harga/omzet & penawaran hanya untuk non-PPIC
+        if role in ("owner", "sales", "pajak"):
+            with ui.card().classes("p-4 w-60 border-l-4 border-amber-500"):
+                ui.label("Penawaran Status Open").classes("text-xs text-gray-500")
+                ui.label(f"{len(open_sq)} Dokumen").classes("text-2xl font-bold")
+            with ui.card().classes("p-4 w-64 border-l-4 border-indigo-600"):
+                ui.label("Total Nilai PO").classes("text-xs text-gray-500")
+                ui.label(f"Rp {total_omzet:,.0f}").classes("text-2xl font-bold")
+            with ui.card().classes("p-4 w-64 border-l-4 border-cyan-600"):
+                ui.label("Total Pembayaran Masuk").classes("text-xs text-gray-500")
+                ui.label(f"Rp {total_dp:,.0f}").classes("text-2xl font-bold")
+        if role == "owner":
+            with ui.card().classes("p-4 w-64 border-l-4 border-emerald-700"):
+                ui.label("Laba Kotor (Omzet - HPP Aktual)").classes("text-xs text-gray-500")
+                laba = total_omzet - total_hpp
+                color_cls = "text-emerald-700" if laba >= 0 else "text-rose-700"
+                ui.label(f"Rp {laba:,.0f}").classes(f"text-2xl font-bold {color_cls}")
+
+    if overdue:
+        with ui.card().classes("w-full mt-6 p-4 bg-rose-50 border border-rose-200"):
+            ui.label("Peringatan PO Melewati Deadline").classes("font-bold text-rose-700 mb-2")
+            for p in overdue:
+                ui.label(
+                    f"- {p.no_po} | {p.nama_klien} | {p.deskripsi_jasa} "
+                    f"(Deadline: {p.deadline.strftime('%d-%m-%Y')}, Sisa: {p.open_qty}/{p.qty_order}, Tahap: {p.stage_ppic})"
+                ).classes("text-sm text-rose-800")
 
 
-# --- 2. MODUL PAJAK & PENAWARAN ---
-def tampil_modul_pajak(user, refresh_fn):
-    ui.label('Modul Administrasi Pajak & Penawaran').classes('text-xl font-bold mb-4')
-    with ui.expansion('Buat Penawaran Baru (Hitung PPN 11% & PPh 23 2%)', icon='add').classes('w-full bg-white shadow mb-4'):
-        with ui.row().classes('w-full gap-2'):
-            no_sq = ui.input('No. Penawaran (SQ-001)').classes('w-48')
-            klien = ui.input('Nama Klien').classes('w-64')
-        jasa = ui.input('Deskripsi Jasa Manufaktur').classes('w-full')
-        with ui.row().classes('w-full gap-2'):
-            qty = ui.number('Qty', value=1, format='%.0f').classes('w-32')
-            harga = ui.number('Harga Satuan (Rp)', value=0).classes('w-48')
-            ppn = ui.number('PPN (%)', value=11.0).classes('w-28')
-            pph23 = ui.number('PPh 23 (%)', value=2.0).classes('w-28')
+# --- 2. MASTER KLIEN (CUSTOMER) ---
+def tampil_modul_klien(user: dict, refresh_fn):
+    ui.label("Master Business Partner (Data Klien)").classes("text-xl font-bold mb-4")
 
-        def simpan_sq():
-            if not no_sq.value or not klien.value:
-                ui.notify('Nomor Penawaran dan Nama Klien wajib diisi!', type='warning')
-                return
-            services.buat_penawaran(user, {
-                'no_penawaran': no_sq.value,
-                'nama_klien': klien.value,
-                'deskripsi_jasa': jasa.value,
-                'qty': int(qty.value),
-                'harga_satuan': float(harga.value),
-                'ppn_persen': float(ppn.value),
-                'pph23_persen': float(pph23.value)
-            })
-            ui.notify('Penawaran tersimpan!', type='positive')
-            refresh_fn('pajak_penawaran')
+    with ui.expansion("Tambah Klien Baru", icon="person_add").classes("w-full bg-white shadow mb-4"):
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            kode_in = ui.input("Kode Klien (mis. CL-001)").classes("w-48").props("outlined dense")
+            nama_in = ui.input("Nama Perusahaan").classes("w-72").props("outlined dense")
+            npwp_in = ui.input("NPWP").classes("w-56").props("outlined dense")
+            telp_in = ui.input("Telepon").classes("w-48").props("outlined dense")
+        alamat_in = ui.input("Alamat Lengkap").classes("w-full mt-2").props("outlined dense")
 
-        ui.button('Simpan Penawaran', on_click=simpan_sq).classes('mt-3 bg-blue-600 text-white')
+        def simpan_klien():
+            cust, msg = services.buat_customer(
+                user,
+                {
+                    "kode_klien": kode_in.value or "",
+                    "nama_perusahaan": nama_in.value or "",
+                    "npwp": npwp_in.value or "",
+                    "alamat": alamat_in.value or "",
+                    "telepon": telp_in.value or "",
+                },
+            )
+            ui.notify(msg, type="positive" if cust else "negative")
+            if cust:
+                refresh_fn("master_klien")
 
-    with Session(engine) as session:
-        sq_list = session.exec(select(SalesQuotation)).all()
+        ui.button("Simpan Klien", icon="save", on_click=simpan_klien).classes("mt-3 bg-blue-600 text-white")
 
+    customers = services.daftar_customer()
     columns = [
-        {'name': 'no_penawaran', 'label': 'No. Penawaran', 'field': 'no_penawaran', 'sortable': True, 'align': 'left'},
-        {'name': 'nama_klien', 'label': 'Klien', 'field': 'nama_klien', 'sortable': True, 'align': 'left'},
-        {'name': 'deskripsi_jasa', 'label': 'Deskripsi Jasa', 'field': 'deskripsi_jasa', 'align': 'left'},
-        {'name': 'qty', 'label': 'Qty', 'field': 'qty', 'align': 'center'},
-        {'name': 'total_netto', 'label': 'Total Netto (+PPN -PPh23)', 'field': 'total_netto', 'align': 'right'},
-        {'name': 'status', 'label': 'Status', 'field': 'status', 'align': 'center'},
+        {"name": "kode_klien", "label": "Kode", "field": "kode_klien", "sortable": True, "align": "left"},
+        {"name": "nama_perusahaan", "label": "Nama Perusahaan", "field": "nama_perusahaan", "sortable": True, "align": "left"},
+        {"name": "npwp", "label": "NPWP", "field": "npwp", "align": "left"},
+        {"name": "telepon", "label": "Telepon", "field": "telepon", "align": "left"},
+        {"name": "alamat", "label": "Alamat", "field": "alamat", "align": "left"},
     ]
-    rows = [{
-        'no_penawaran': s.no_penawaran,
-        'nama_klien': s.nama_klien,
-        'deskripsi_jasa': s.deskripsi_jasa,
-        'qty': s.qty,
-        'total_netto': f"Rp {s.total_netto:,.0f}",
-        'status': s.status
-    } for s in sq_list]
+    rows = [
+        {
+            "id": c.id,
+            "kode_klien": c.kode_klien,
+            "nama_perusahaan": c.nama_perusahaan,
+            "npwp": c.npwp or "-",
+            "telepon": c.telepon or "-",
+            "alamat": c.alamat or "-",
+        }
+        for c in customers
+    ]
+    search_c = ui.input("Cari Klien...").classes("w-72 mb-2").props("outlined dense clearable")
+    tbl_c = ui.table(columns=columns, rows=rows, row_key="id", pagination=10).classes("w-full")
+    search_c.bind_value_to(tbl_c, "filter")
 
-    search_sq = ui.input('Cari Penawaran / Klien...').classes('w-72 mb-2').props('outlined dense clearable')
-    tbl_sq = ui.table(columns=columns, rows=rows, row_key='no_penawaran', pagination=10).classes('w-full')
-    search_sq.bind_value_to(tbl_sq, 'filter')
+    if user.get("role") == "owner" and customers:
+        ui.label("Hapus Data Klien (Khusus Owner)").classes("font-bold mt-4 mb-2 text-sm text-gray-600")
+        for c in customers:
+            with ui.row().classes("items-center gap-2 mb-1"):
+                ui.label(f"{c.kode_klien} - {c.nama_perusahaan}").classes("text-sm")
+
+                def confirm_del_klien(cust_item=c):
+                    with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                        ui.label(f"Hapus klien '{cust_item.nama_perusahaan}'?").classes("font-bold")
+                        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                            ui.button("Batal", on_click=dlg.close).props("flat")
+
+                            def do_del():
+                                ok, msg = services.hapus_customer(user, cust_item.id)
+                                ui.notify(msg, type="positive" if ok else "negative")
+                                dlg.close()
+                                if ok:
+                                    refresh_fn("master_klien")
+
+                            ui.button("Hapus", color="red", on_click=do_del)
+                    dlg.open()
+
+                ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_klien).props("size=xs flat")
 
 
-# --- 3. MODUL SALES, PO MASUK, UPLOAD GAMBAR & SURAT JALAN ---
-def tampil_modul_sales(user, refresh_fn):
-    ui.label('Modul PO Masuk, Gambar Kerja & Surat Jalan').classes('text-xl font-bold mb-4')
-    uploaded_filename = {'name': ''}
+# --- 3. MODUL PAJAK & PENAWARAN ---
+def tampil_modul_pajak(user: dict, refresh_fn):
+    ui.label("Modul Administrasi Pajak & Penawaran").classes("text-xl font-bold mb-4")
 
-    def handle_upload(e):
-        safe_name = f"{date.today().strftime('%Y%m%d')}_{e.name}"
-        with open(os.path.join(UPLOAD_DIR, safe_name), 'wb') as f:
-            f.write(e.content.read())
-        uploaded_filename['name'] = safe_name
-        ui.notify(f"Gambar {e.name} berhasil diunggah!", type='positive')
+    with ui.tabs().classes("w-full") as tabs:
+        tab_sq = ui.tab("Penawaran & PPN / PPh 23", icon="request_quote")
+        tab_pph21 = ui.tab("Pajak PPh 21", icon="receipt_long")
 
-    with ui.expansion('Input PO Masuk Baru + Upload Gambar Kerja', icon='add_circle').classes('w-full bg-white shadow mb-4'):
-        with ui.row().classes('w-full gap-2'):
-            no_po = ui.input('No. PO (PO-001)').classes('w-44')
-            no_sq = ui.input('Ref. No Penawaran').classes('w-44')
-            klien = ui.input('Nama Klien').classes('w-60')
-        jasa = ui.input('Spesifikasi Jasa / Produk').classes('w-full')
-        with ui.row().classes('w-full gap-2'):
-            qty = ui.number('Qty Order', value=1, format='%.0f').classes('w-32')
-            harga = ui.number('Harga Satuan (Rp)', value=0).classes('w-48')
-            dp = ui.number('DP Masuk (Rp)', value=0).classes('w-48')
-            dl = ui.input('Deadline (YYYY-MM-DD)', value=str(date.today())).classes('w-44')
+    with ui.tab_panels(tabs, value=tab_sq).classes("w-full bg-transparent"):
+        # --- TAB 1: SALES QUOTATION ---
+        with ui.tab_panel(tab_sq).classes("p-0 pt-4"):
+            customers = services.daftar_customer()
+            client_names = [c.nama_perusahaan for c in customers]
+
+            with ui.expansion("Buat Penawaran Baru (Hitung PPN 11% & PPh 23 2%)", icon="add").classes("w-full bg-white shadow mb-4"):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    no_sq = ui.input("No. Penawaran (SQ-001)").classes("w-48").props("outlined dense")
+                    klien = ui.input("Nama Klien").classes("w-64").props("outlined dense")
+                    if client_names:
+                        ui.select(
+                            options=client_names,
+                            label="Pilih dari Master Klien",
+                            on_change=lambda e: klien.set_value(e.value or ""),
+                        ).classes("w-64").props("outlined dense clearable")
+                jasa = ui.input("Deskripsi Jasa Manufaktur").classes("w-full mt-2").props("outlined dense")
+                with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                    qty = ui.number("Qty", value=1, min=1, format="%.0f").classes("w-28").props("outlined dense")
+                    harga = ui.number("Harga Satuan (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+                    ppn = ui.number("PPN (%)", value=11.0, min=0, max=100).classes("w-28").props("outlined dense")
+                    pph23 = ui.number("PPh 23 (%)", value=2.0, min=0, max=100).classes("w-28").props("outlined dense")
+
+                preview_lbl = ui.label("Estimasi Total Netto: Rp 0").classes("text-sm font-semibold text-blue-700 mt-2")
+
+                def update_preview():
+                    try:
+                        c = services.hitung_penawaran(
+                            int(qty.value or 0),
+                            float(harga.value or 0),
+                            float(ppn.value or 0),
+                            float(pph23.value or 0),
+                        )
+                        preview_lbl.set_text(
+                            f"Subtotal: Rp {c['subtotal']:,.0f} | +PPN: Rp {c['ppn']:,.0f} | "
+                            f"-PPh 23: Rp {c['pph23']:,.0f} => Total Netto: Rp {c['total_netto']:,.0f}"
+                        )
+                    except (TypeError, ValueError):
+                        preview_lbl.set_text("Estimasi Total Netto: -")
+
+                for ctrl in (qty, harga, ppn, pph23):
+                    ctrl.on_value_change(lambda _: update_preview())
+
+                def simpan_sq():
+                    sq, msg = services.buat_penawaran(
+                        user,
+                        {
+                            "no_penawaran": no_sq.value or "",
+                            "nama_klien": klien.value or "",
+                            "deskripsi_jasa": jasa.value or "",
+                            "qty": qty.value,
+                            "harga_satuan": harga.value,
+                            "ppn_persen": ppn.value if ppn.value is not None else 11.0,
+                            "pph23_persen": pph23.value if pph23.value is not None else 2.0,
+                        },
+                    )
+                    ui.notify(msg, type="positive" if sq else "negative")
+                    if sq:
+                        refresh_fn("pajak_penawaran")
+
+                ui.button("Simpan Penawaran", icon="save", on_click=simpan_sq).classes("mt-3 bg-blue-600 text-white")
+
+            with Session(models.engine) as session:
+                sq_list = session.exec(select(SalesQuotation).order_by(SalesQuotation.id.desc())).all()
+
+            columns = [
+                {"name": "no_penawaran", "label": "No. Penawaran", "field": "no_penawaran", "sortable": True, "align": "left"},
+                {"name": "tanggal", "label": "Tanggal", "field": "tanggal", "sortable": True, "align": "center"},
+                {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+                {"name": "deskripsi_jasa", "label": "Deskripsi Jasa", "field": "deskripsi_jasa", "align": "left"},
+                {"name": "qty", "label": "Qty", "field": "qty", "align": "center"},
+                {"name": "total_netto", "label": "Total Netto (+PPN -PPh23)", "field": "total_netto", "align": "right"},
+                {"name": "status", "label": "Status", "field": "status", "align": "center"},
+            ]
+            rows = [
+                {
+                    "no_penawaran": s.no_penawaran,
+                    "tanggal": s.tanggal.strftime("%d-%m-%Y"),
+                    "nama_klien": s.nama_klien,
+                    "deskripsi_jasa": s.deskripsi_jasa,
+                    "qty": s.qty,
+                    "total_netto": f"Rp {s.total_netto:,.0f}",
+                    "status": s.status,
+                }
+                for s in sq_list
+            ]
+
+            search_sq = ui.input("Cari Penawaran / Klien...").classes("w-72 mb-2").props("outlined dense clearable")
+            tbl_sq = ui.table(columns=columns, rows=rows, row_key="no_penawaran", pagination=10).classes("w-full mb-4")
+            search_sq.bind_value_to(tbl_sq, "filter")
+
+            if sq_list:
+                ui.label("Aksi Penawaran (Cetak PDF & Status)").classes("font-bold mt-2 mb-2")
+                for sq_item in sq_list:
+                    with ui.card().classes("w-full p-3 mb-2"):
+                        with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                            ui.label(
+                                f"{sq_item.no_penawaran} - {sq_item.nama_klien} "
+                                f"(Rp {sq_item.total_netto:,.0f}) [{sq_item.status}]"
+                            ).classes("font-semibold text-sm")
+                            with ui.row().classes("gap-2"):
+
+                                def cetak_sq_pdf(item=sq_item):
+                                    pdf_bytes = pdf_gen.generate_penawaran_pdf(item)
+                                    ui.download(pdf_bytes, _download_filename("SQ", item.no_penawaran))
+
+                                ui.button("Cetak PDF", icon="picture_as_pdf", on_click=cetak_sq_pdf).props("size=sm color=primary")
+
+                                if sq_item.status == "Open":
+
+                                    def batal_sq(item=sq_item):
+                                        ok, msg = services.batalkan_penawaran(user, item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        if ok:
+                                            refresh_fn("pajak_penawaran")
+
+                                    ui.button("Batalkan", icon="cancel", on_click=batal_sq).props("size=sm color=red flat")
+
+        # --- TAB 2: PAJAK PPh 21 ---
+        with ui.tab_panel(tab_pph21).classes("p-0 pt-4"):
+            with ui.expansion("Input Potongan Pajak PPh 21", icon="add").classes("w-full bg-white shadow mb-4"):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    periode_in = ui.input(
+                        "Periode (YYYY-MM)",
+                        value=date.today().strftime("%Y-%m"),
+                    ).classes("w-40").props("outlined dense")
+                    penerima_in = ui.input("Nama Penerima").classes("w-60").props("outlined dense")
+                    kat_sel = ui.select(
+                        list(VALID_PPH21_CATEGORIES),
+                        value=VALID_PPH21_CATEGORIES[0],
+                        label="Kategori",
+                    ).classes("w-56").props("outlined dense")
+                    bruto_in = ui.number("Penghasilan Bruto (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+                    potongan_in = ui.number("Potongan PPh 21 (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+
+                def simpan_pph21():
+                    rec, msg = services.buat_pph21(
+                        user,
+                        {
+                            "periode": periode_in.value or "",
+                            "nama_penerima": penerima_in.value or "",
+                            "kategori": kat_sel.value or "",
+                            "penghasilan_bruto": bruto_in.value,
+                            "potongan_pph21": potongan_in.value,
+                        },
+                    )
+                    ui.notify(msg, type="positive" if rec else "negative")
+                    if rec:
+                        refresh_fn("pajak_penawaran")
+
+                ui.button("Simpan PPh 21", icon="save", on_click=simpan_pph21).classes("mt-3 bg-blue-600 text-white")
+
+            with Session(models.engine) as session:
+                pph_list = session.exec(select(PajakPPh21).order_by(PajakPPh21.periode.desc(), PajakPPh21.id.desc())).all()
+
+            total_bruto = sum(r.penghasilan_bruto for r in pph_list)
+            total_pot = sum(r.potongan_pph21 for r in pph_list)
+            with ui.row().classes("gap-4 mb-3"):
+                with ui.card().classes("p-3 border-l-4 border-indigo-500"):
+                    ui.label("Total Penghasilan Bruto").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {total_bruto:,.0f}").classes("text-lg font-bold")
+                with ui.card().classes("p-3 border-l-4 border-amber-500"):
+                    ui.label("Total Potongan PPh 21").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {total_pot:,.0f}").classes("text-lg font-bold")
+
+            pph_cols = [
+                {"name": "periode", "label": "Periode", "field": "periode", "sortable": True, "align": "center"},
+                {"name": "nama_penerima", "label": "Nama Penerima", "field": "nama_penerima", "sortable": True, "align": "left"},
+                {"name": "kategori", "label": "Kategori", "field": "kategori", "align": "left"},
+                {"name": "bruto", "label": "Penghasilan Bruto", "field": "bruto", "align": "right"},
+                {"name": "potongan", "label": "Potongan PPh 21", "field": "potongan", "align": "right"},
+            ]
+            pph_rows = [
+                {
+                    "id": r.id,
+                    "periode": r.periode,
+                    "nama_penerima": r.nama_penerima,
+                    "kategori": r.kategori,
+                    "bruto": f"Rp {r.penghasilan_bruto:,.0f}",
+                    "potongan": f"Rp {r.potongan_pph21:,.0f}",
+                }
+                for r in pph_list
+            ]
+            search_pph = ui.input("Cari Periode / Penerima...").classes("w-72 mb-2").props("outlined dense clearable")
+            tbl_pph = ui.table(columns=pph_cols, rows=pph_rows, row_key="id", pagination=10).classes("w-full mb-3")
+            search_pph.bind_value_to(tbl_pph, "filter")
+
+            for rec in pph_list:
+                with ui.row().classes("items-center gap-2 mb-1"):
+                    ui.label(f"[{rec.periode}] {rec.nama_penerima} ({rec.kategori}) - Potongan Rp {rec.potongan_pph21:,.0f}").classes("text-xs")
+
+                    def del_pph(rec_id=rec.id):
+                        ok, msg = services.hapus_pph21(user, rec_id)
+                        ui.notify(msg, type="positive" if ok else "negative")
+                        if ok:
+                            refresh_fn("pajak_penawaran")
+
+                    ui.button("Hapus", icon="delete", color="red", on_click=del_pph).props("size=xs flat")
+
+
+# --- 4. MODUL SALES: PO MASUK, GAMBAR KERJA, PEMBAYARAN & SURAT JALAN ---
+def tampil_modul_sales(user: dict, refresh_fn):
+    ui.label("Modul PO Masuk, Gambar Kerja & Surat Jalan").classes("text-xl font-bold mb-4")
+    pending_upload: dict = {"name": "", "content": b""}
+
+    async def handle_upload(e):
+        if hasattr(e, "file"):
+            orig_name = e.file.name
+            raw_bytes = await e.file.read()
+        else:
+            orig_name = e.name
+            raw_bytes = e.content.read()
+
+        ext = Path(os.path.basename(orig_name or "")).suffix.lower()
+        if ext not in services.ALLOWED_IMAGE_EXTS:
+            ui.notify("Format file harus JPG, JPEG, atau PNG!", type="negative")
+            return
+        if len(raw_bytes) > services.MAX_UPLOAD_BYTES:
+            ui.notify("Ukuran gambar maksimal 10 MB!", type="negative")
+            return
+        if not services._is_valid_image_bytes(ext, raw_bytes):
+            ui.notify("Isi file bukan gambar JPG/PNG yang valid!", type="negative")
+            return
+
+        pending_upload["name"] = orig_name
+        pending_upload["content"] = raw_bytes
+        upload_status.set_text(f"Gambar siap disimpan: {orig_name}")
+        ui.notify(f"Gambar '{orig_name}' siap dilampirkan ke PO.", type="positive")
+
+    with Session(models.engine) as session:
+        open_quotations = session.exec(
+            select(SalesQuotation).where(SalesQuotation.status == "Open").order_by(SalesQuotation.id.desc())
+        ).all()
+        orders = session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()
+
+    sq_map = {sq.no_penawaran: sq for sq in open_quotations}
+    customers = services.daftar_customer()
+    client_names = [c.nama_perusahaan for c in customers]
+
+    with ui.expansion("Input PO Masuk Baru + Upload Gambar Kerja", icon="add_circle").classes("w-full bg-white shadow mb-4"):
+        if sq_map:
+            def copy_from_sq(e):
+                selected = sq_map.get(e.value)
+                if selected:
+                    no_sq.set_value(selected.no_penawaran)
+                    klien.set_value(selected.nama_klien)
+                    jasa.set_value(selected.deskripsi_jasa)
+                    qty.set_value(selected.qty)
+                    harga.set_value(selected.harga_satuan)
+                    ui.notify(f"Data disalin dari Penawaran {selected.no_penawaran}", type="info")
+
+            ui.select(
+                options=list(sq_map.keys()),
+                label="SAP Copy-To: Salin dari Penawaran Open (Opsional)",
+                on_change=copy_from_sq,
+            ).classes("w-full max-w-md mb-2").props("outlined dense clearable")
+
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            no_po = ui.input("No. PO (PO-001)").classes("w-48").props("outlined dense")
+            no_sq = ui.input("Ref. No Penawaran").classes("w-48").props("outlined dense")
+            klien = ui.input("Nama Klien").classes("w-60").props("outlined dense")
+            if client_names:
+                ui.select(
+                    options=client_names,
+                    label="Pilih Master Klien",
+                    on_change=lambda e: klien.set_value(e.value or ""),
+                ).classes("w-56").props("outlined dense clearable")
+
+        jasa = ui.input("Spesifikasi Jasa / Produk").classes("w-full mt-2").props("outlined dense")
+        with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+            qty = ui.number("Qty Order", value=1, min=1, format="%.0f").classes("w-32").props("outlined dense")
+            harga = ui.number("Harga Satuan (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+            dp = ui.number("DP Masuk (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+            est_hpp = ui.number("Estimasi HPP (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+            dl = ui.input("Deadline (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
 
         ui.upload(
-            label='Upload Gambar Kerja / Blueprint (JPG/PNG)',
+            label="Upload Gambar Kerja / Blueprint (JPG/PNG, maks 10MB)",
             on_upload=handle_upload,
-            auto_upload=True
-        ).props('accept=".jpg,.jpeg,.png" flat bordered').classes('mt-2 max-w-md')
+            auto_upload=True,
+            max_file_size=services.MAX_UPLOAD_BYTES,
+        ).props('accept=".jpg,.jpeg,.png" flat bordered').classes("mt-2 max-w-md")
+        upload_status = ui.label("Belum ada gambar kerja yang diunggah.").classes("text-xs text-gray-500 mt-1")
 
         def simpan_po():
-            if not no_po.value or not klien.value:
-                ui.notify('Nomor PO dan Nama Klien wajib diisi!', type='warning')
+            saved_img_name = ""
+            if pending_upload["content"]:
+                img_name, img_msg = services.simpan_gambar_kerja(
+                    no_po.value or "",
+                    pending_upload["name"],
+                    pending_upload["content"],
+                )
+                if not img_name:
+                    ui.notify(img_msg, type="negative")
+                    return
+                saved_img_name = img_name
+
+            jo, msg = services.buat_job_order(
+                user,
+                {
+                    "no_po": no_po.value or "",
+                    "no_penawaran_asal": no_sq.value or "",
+                    "nama_klien": klien.value or "",
+                    "deskripsi_jasa": jasa.value or "",
+                    "qty_order": qty.value,
+                    "harga_satuan": harga.value,
+                    "dp_masuk": dp.value if dp.value is not None else 0.0,
+                    "estimasi_hpp": est_hpp.value if est_hpp.value is not None else 0.0,
+                    "deadline": dl.value or "",
+                    "gambar_kerja": saved_img_name,
+                },
+            )
+            if not jo:
+                # Bersihkan file yang baru ditulis jika simpan DB gagal
+                if saved_img_name:
+                    cleanup_path = (Path(models.UPLOAD_DIR).resolve() / saved_img_name).resolve()
+                    if cleanup_path.is_relative_to(Path(models.UPLOAD_DIR).resolve()) and cleanup_path.is_file():
+                        try:
+                            cleanup_path.unlink()
+                        except OSError:
+                            pass
+                ui.notify(msg, type="negative")
                 return
-            services.buat_job_order(user, {
-                'no_po': no_po.value,
-'no_penawaran_asal': no_sq.value, 
-'nama_klien': klien.value, 
-'deskripsi_jasa': jasa.value, 
-'qty_order': int(qty.value), 
-'harga_satuan': float(harga.value), 
-'dp_masuk': float(dp.value), 
-'deadline': date.fromisoformat(dl.value) 
-}) 
-if uploaded_filename['name']: 
-src = os.path.join(UPLOAD_DIR, uploaded_filename['name']) 
-ext = os.path.splitext(uploaded_filename['name'])[1] 
-dst = os.path.join(UPLOAD_DIR, f"{no_po.value}{ext}") 
-if os.path.exists(src): 
-shutil.move(src, dst)
-ui.notify('PO Masuk tersimpan & masuk jadwal PPIC!', type='positif') 
-refresh_fn('sales_po')
-ui.button('Simpan PO Masuk', on_click=simpan_po).classes('mt-3 bg-blue-600 text-white')
-dengan Session(engine) sebagai session: 
-orders = session.exec(select(JobOrder)).all()
-kolom = [ 
-{'nama': 'no_po', 'label': 'No. PO', 'field': 'no_po', 'sortable': Benar, 'align': 'left'}, 
-{'name': 'nama_klien', 'label': 'Klien', 'field': 'nama_klien', 'sortable': True, 'align': 'left'}, 
-{'name': 'deskripsi_jasa', 'label': 'Produk/Jasa', 'field': 'deskripsi_jasa', 'align': 'left'}, 
-{'name': 'qty_order', 'label': 'Order', 'field': 'qty_order', 'align': 'center'}, 
-{'name': 'open_qty', 'label': 'Sisa Kirim', 'field': 'open_qty', 'align': 'center'}, 
-{'name': 'stage_ppic', 'label': 'Status PPIC', 'bidang': 'stage_ppic', 'sejajarkan': 'center'}, 
-{'name': 'total_nilai_po', 'label': 'Nilai PO', 'field': 'total_nilai_po', 'align': 'right'}, 
-] 
-row = [{ 
-'id': o.id, 
-'no_po': o.no_po, 
-'nama_klien': o.nama_klien, 
-'deskripsi_jasa': o.deskripsi_jasa, 
-'qty_order': o.qty_order, 
-'open_qty': o.open_qty, 
-'stage_ppic': o.stage_ppic, 
-'total_nilai_po': f"Rp {o.total_nilai_po:,.0f}" 
-} untuk o dalam pesanan]
-search_po = ui.input('Cari No. PO / Klien...').classes('w-72 mb-2').props('outlined dense clearable') 
-tbl_po = ui.table(columns=cols, rows=rows, row_key='id', pagination=10).classes('w-full mb-4') 
-search_po.bind_value_to(tbl_po, 'filter')
-ui.label('Aksi Dokumen & Preview Gambar Kerja').classes('font-bold mt-2 mb-2') 
-for jo in orders: 
-with ui.card().classes('w-full p-3 mb-2'): 
-with ui.row().classes('w-full justify-between items-center'): 
-ui.label(f"{jo.no_po} - {jo.nama_klien} (Sisa Kirim: {jo.open_qty}/{jo.qty_order})").classes('font-semibold text-sm') 
-with ui.row().classes('gap-2 items-center'): 
-img_url = None 
-for ext in ['.jpg', '.jpeg', '.png']: 
-if os.path.exists(os.path.join(UPLOAD_DIR, f"{jo.no_po}{ext}")): 
-img_url = f"/uploads/{jo.no_po}{ext}" 
-break 
-if img_url: 
-def buka_gambar(url=img_url, title=jo.no_po): 
-with ui.dialog() as dlg, ui.card().classes('p-4 max-w-2xl'): 
-ui.label(f"Gambar Kerja: {title}").classes('font-bold mb-2') 
-ui.image(url).classes('w-full rounded') 
-ui.button('Tutup', on_click=dlg.close).classes('mt-2') 
-dlg.open() 
-ui.button('Lihat Gambar', icon='image', on_click=buka_gambar).props('size=sm color=indigo')
-qty_kirim_in = ui.number('Jumlah', value=max(1, jo.open_qty), min=1, max=max(1, jo.open_qty), format='%.0f').classes('w-20').props('garis luar padat')
-def cetak_sj(item=jo, q_in=qty_kirim_in): 
-updated_jo, msg = services.proses_surat_jalan(user, item.id, int(q_in.value)) 
-if updated_jo: 
-pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value)) 
-ui.download(pdf_bytes, f"SJ_{updated_jo.no_po}.pdf") 
-ui.notify(msg, type='positive') 
-refresh_fn('sales_po') 
-else: 
-ui.notify(msg, type='negative')
-def cetak_inv(item=jo): 
-pdf_bytes = pdf_gen.generate_dokumen_pdf(item, "INVOICE") 
-ui.download(pdf_bytes, f"INV_{item.no_po}.pdf")
-Jika jo.open_qty > 0: 
-ui.button('Surat Jalan', icon='local_shipping', on_click=cetak_sj).props('size=sm color=amber') 
-ui.button('Faktur', icon='receipt', on_click=cetak_inv).props('size=sm color=green')
 
---- 4. MODUL PPIC (TANPA HARGA + BISA Lihat GAMBAR KERJA) ---
+            pending_upload["name"] = ""
+            pending_upload["content"] = b""
+            ui.notify(msg, type="positive")
+            refresh_fn("sales_po")
 
-def tampil_modul_ppic(user, refresh_fn): 
-ui.label('Jadwal Produksi & Teknik (PPIC)').classes('text-xl font-bold mb-2') 
-with Session(engine) as session: 
-schedules = session.exec(select(JobOrder).where(JobOrder.open_qty > 0)).all()
-kolom = [ 
-{'nama': 'no_po', 'label': 'No. PO', 'field': 'no_po', 'sortable': Benar, 'align': 'left'}, 
-{'name': 'nama_klien', 'label': 'Klien', 'field': 'nama_klien', 'align': 'left'}, 
-{'name': 'deskripsi_jasa', 'label': 'Item Pekerjaan', 'field': 'deskripsi_jasa', 'align': 'left'}, 
-{'name': 'sisa', 'label': 'Sisa Target/Order', 'field': 'sisa', 'align': 'center'}, 
-{'name': 'deadline', 'label': 'Deadline', 'field': 'deadline', 'sortable': Benar, 'align': 'center'}, 
-{'name': 'stage_ppic', 'label': 'Tahap Saat Ini', 'field': 'stage_ppic', 'align': 'center'}, 
-] 
-baris = [{ 
-'no_po': s.no_po, 
-'nama_klien': s.nama_klien, 
-'deskripsi_jasa': s.deskripsi_jasa, 
-'sisa': f"{s.open_qty} / {s.qty_order}", 
-'deadline': str(s.deadline), 
-'stage_ppic': s.stage_ppic 
-} untuk s dalam jadwal]
-ui.table(columns=cols, rows=rows, row_key='no_po', pagination=10).classes('w-full mb-4')
-untuk setiap s dalam jadwal: 
-dengan ui.card().classes('w-full p-3 mb-2 border-l-4 border-amber-500'): 
-dengan ui.row().classes('w-full justify-between items-center'): 
-ui.label(f"{s.no_po} - {s.deskripsi_jasa} (Target: {s.open_qty} unit)").classes('font-semibold text-sm') 
-dengan ui.row().classes('items-center gap-2'): 
-untuk setiap ext dalam ['.jpg', '.jpeg', '.png']: 
-jika os.path.exists(os.path.join(UPLOAD_DIR, f"{s.no_po}{ext}")): 
-url = f"/uploads/{s.no_po}{ext}" 
-ui.button('Gambar Kerja', icon='image', on_click=lambda u=url: ui.navigate.to(u, new_tab=True)).props('size=sm color=indigo') 
-break 
-stage_sel = ui.select(['Antrean', 'Engineering', 'Produksi', 'QC', 'Selesai'], value=s.stage_ppic).classes('w-36').props('dense outlined') 
-hpp_in = ui.number('Biaya Bahan (Rp)', value=0).classes('w-36').props('dense outlined')
-def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in): 
-services.update_progress_ppic(user, item.id, stg.value, float(hpp.value)) 
-ui.notify('PPIC Kemajuan diperbarui!', type='positive') 
-refresh_fn('ppic_schedule')
-ui.button('Simpan', on_click=simpan_ppic).props('size=sm color=primary')
+        ui.button("Simpan PO Masuk", icon="save", on_click=simpan_po).classes("mt-3 bg-blue-600 text-white")
 
---- 5. PEMILIK MODUL ---
+    cols = [
+        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+        {"name": "deskripsi_jasa", "label": "Produk/Jasa", "field": "deskripsi_jasa", "align": "left"},
+        {"name": "qty_order", "label": "Order", "field": "qty_order", "align": "center"},
+        {"name": "open_qty", "label": "Sisa Kirim", "field": "open_qty", "align": "center"},
+        {"name": "stage_ppic", "label": "Status PPIC", "field": "stage_ppic", "align": "center"},
+        {"name": "status_bayar", "label": "Pembayaran", "field": "status_bayar", "align": "center"},
+        {"name": "total_nilai_po", "label": "Nilai PO", "field": "total_nilai_po", "align": "right"},
+    ]
+    rows = [
+        {
+            "id": o.id,
+            "no_po": o.no_po,
+            "nama_klien": o.nama_klien,
+            "deskripsi_jasa": o.deskripsi_jasa,
+            "qty_order": o.qty_order,
+            "open_qty": o.open_qty,
+            "stage_ppic": o.stage_ppic,
+            "status_bayar": o.status_bayar,
+            "total_nilai_po": f"Rp {o.total_nilai_po:,.0f}",
+        }
+        for o in orders
+    ]
 
-def tampil_modul_owner(user, refresh_fn): 
-ui.label('Laporan Laba/Rugi per Job Order & Audit Log').classes('text-xl font-bold mb-4') 
-with Session(engine) as session: 
-orders = session.exec(select(JobOrder)).all() 
-logs = session.exec(select(AuditLog).order_by(AuditLog.id.desc()).limit(15)).all()
-kolom = [ 
-{'nama': 'no_po', 'label': 'No. PO', 'field': 'no_po', 'align': 'left'}, 
-{'name': 'nama_klien', 'label': 'Klien', 'field': 'nama_klien', 'align': 'left'}, 
-{'name': 'omzet', 'label': 'Nilai PO', 'field': 'omzet', 'align': 'right'}, 
-{'name': 'hpp', 'label': 'HPP Aktual', 'field': 'hpp', 'align': 'right'}, 
-{'name': 'laba', 'label': 'Laba Kotor', 'field': 'laba', 'align': 'right'}, 
-] 
-baris = [{ 
-'no_po': o.no_po, 
-'nama_klien': o.nama_klien, 
-'omzet': f"Rp {o.total_nilai_po:,.0f}", 
-'hpp': f"Rp {o.hpp_aktual:,.0f}", 
-'laba': f"Rp {(o.total_nilai_po - o.hpp_aktual):,.0f}" 
-} for o in orders] 
-ui.table(columns=cols, rows=rows, row_key='no_po').classes('w-full mb-4')
-for jo in orders: 
-with ui.row().classes('items-center gap-2 mb-1'): 
-ui.label(f"{jo.no_po} ({jo.nama_klien})").classes('text-sm') 
-ui.button('Hapus PO', icon='delete', color='red', on_click=lambda i=jo.id: (services.hapus_job_order(user, i), refresh_fn('owner_report'))).props('size=xs flat')
-ui.label('Audit Trail (Aktivitas Staf)').classes('font-bold mt-6 mb-2') 
-for l in logs: 
-ui.label(f"[{l.waktu.strftime('%d-%m %H:%M')}] ({l.role.upper()}) {l.username}: {l.aktivitas}").classes('text-xs text-gray-600 border-b py-1')
-Jika nama ada di {" main " dan " mp_main "}, maka 
-jalankan ui.run(host='0.0.0.0', port=8080, title='Mini-ERP Manufaktur', storage_secret='erp_rahasia_2026', dan reload=False)
+    search_po = ui.input("Cari No. PO / Klien...").classes("w-72 mb-2").props("outlined dense clearable")
+    tbl_po = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full mb-4")
+    search_po.bind_value_to(tbl_po, "filter")
+
+    ui.label("Aksi Dokumen, Pembayaran & Preview Gambar Kerja").classes("font-bold mt-2 mb-2")
+    for jo in orders:
+        sisa_bayar = max(0.0, round(jo.total_nilai_po - jo.dp_masuk, 2))
+        with ui.card().classes("w-full p-3 mb-2"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                with ui.column().classes("gap-0"):
+                    ui.label(
+                        f"{jo.no_po} - {jo.nama_klien} (Sisa Kirim: {jo.open_qty}/{jo.qty_order})"
+                    ).classes("font-semibold text-sm")
+                    ui.label(
+                        f"Status Bayar: {jo.status_bayar} | Terbayar: Rp {jo.dp_masuk:,.0f} | Sisa Tagihan: Rp {sisa_bayar:,.0f}"
+                    ).classes("text-xs text-gray-500")
+
+                with ui.row().classes("gap-2 items-center flex-wrap"):
+                    gambar_fname = services.cari_gambar_kerja(jo)
+                    if gambar_fname:
+                        img_url = f"/uploads/{gambar_fname}"
+                        ui.button(
+                            "Lihat Gambar",
+                            icon="image",
+                            on_click=lambda u=img_url, title=jo.no_po: _open_image_dialog(u, title),
+                        ).props("size=sm color=indigo")
+
+                    if sisa_bayar > 0:
+                        def buka_dialog_bayar(item=jo, sisa=sisa_bayar):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                                ui.label(f"Catat Pembayaran - {item.no_po}").classes("font-bold text-base mb-1")
+                                ui.label(f"Sisa tagihan: Rp {sisa:,.0f}").classes("text-xs text-gray-600 mb-3")
+                                nom_in = ui.number("Nominal Pembayaran (Rp)", value=sisa, min=1, max=sisa).classes("w-full").props("outlined dense")
+
+                                def submit_bayar():
+                                    updated, msg = services.catat_pembayaran(user, item.id, nom_in.value)
+                                    ui.notify(msg, type="positive" if updated else "negative")
+                                    if updated:
+                                        dlg.close()
+                                        refresh_fn("sales_po")
+
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+                                    ui.button("Simpan", color="primary", on_click=submit_bayar)
+                            dlg.open()
+
+                        ui.button("Bayar / Pelunasan", icon="payments", on_click=buka_dialog_bayar).props("size=sm color=teal")
+
+                    if jo.open_qty > 0:
+                        qty_kirim_in = ui.number(
+                            "Qty Kirim",
+                            value=jo.open_qty,
+                            min=1,
+                            max=jo.open_qty,
+                            format="%.0f",
+                        ).classes("w-24").props("outlined dense")
+
+                        def cetak_sj(item=jo, q_in=qty_kirim_in):
+                            updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
+                            if updated_jo:
+                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
+                                ui.download(pdf_bytes, _download_filename("SJ", updated_jo.no_po))
+                                ui.notify(msg, type="positive")
+                                refresh_fn("sales_po")
+                            else:
+                                ui.notify(msg, type="negative")
+
+                        ui.button("Surat Jalan", icon="local_shipping", on_click=cetak_sj).props("size=sm color=amber")
+
+                    def cetak_inv(item=jo):
+                        pdf_bytes = pdf_gen.generate_dokumen_pdf(item, "INVOICE")
+                        ui.download(pdf_bytes, _download_filename("INV", item.no_po))
+
+                    ui.button("Invoice", icon="receipt", on_click=cetak_inv).props("size=sm color=green")
+
+
+# --- 5. MODUL PPIC (TANPA HARGA JUAL + BISA LIHAT GAMBAR KERJA) ---
+def tampil_modul_ppic(user: dict, refresh_fn):
+    ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-2")
+    ui.label("Menampilkan daftar PO aktif beserta gambar kerja (tanpa informasi harga jual).").classes("text-xs text-gray-500 mb-4")
+
+    with Session(models.engine) as session:
+        schedules = session.exec(
+            select(JobOrder).where(JobOrder.open_qty > 0).order_by(JobOrder.deadline.asc())
+        ).all()
+
+    cols = [
+        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+        {"name": "deskripsi_jasa", "label": "Item Pekerjaan", "field": "deskripsi_jasa", "align": "left"},
+        {"name": "sisa", "label": "Sisa Target / Order", "field": "sisa", "align": "center"},
+        {"name": "deadline", "label": "Deadline", "field": "deadline", "sortable": True, "align": "center"},
+        {"name": "stage_ppic", "label": "Tahap Saat Ini", "field": "stage_ppic", "align": "center"},
+        {"name": "hpp_aktual", "label": "HPP Aktual Tercatat", "field": "hpp_aktual", "align": "right"},
+    ]
+    rows = [
+        {
+            "no_po": s.no_po,
+            "nama_klien": s.nama_klien,
+            "deskripsi_jasa": s.deskripsi_jasa,
+            "sisa": f"{s.open_qty} / {s.qty_order}",
+            "deadline": s.deadline.strftime("%d-%m-%Y"),
+            "stage_ppic": s.stage_ppic,
+            "hpp_aktual": f"Rp {s.hpp_aktual:,.0f}",
+        }
+        for s in schedules
+    ]
+
+    search_ppic = ui.input("Cari No. PO / Item...").classes("w-72 mb-2").props("outlined dense clearable")
+    tbl_ppic = ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
+    search_ppic.bind_value_to(tbl_ppic, "filter")
+
+    today = date.today()
+    for s in schedules:
+        is_overdue = s.deadline < today
+        border_cls = "border-rose-600" if is_overdue else "border-amber-500"
+        with ui.card().classes(f"w-full p-3 mb-2 border-l-4 {border_cls}"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                with ui.column().classes("gap-0"):
+                    ui.label(
+                        f"{s.no_po} - {s.deskripsi_jasa} (Sisa Target: {s.open_qty}/{s.qty_order} unit)"
+                    ).classes("font-semibold text-sm")
+                    dl_txt = f"Deadline: {s.deadline.strftime('%d-%m-%Y')}" + (" [TERLAMBAT]" if is_overdue else "")
+                    ui.label(dl_txt).classes("text-xs text-rose-600 font-semibold" if is_overdue else "text-xs text-gray-500")
+
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    gambar_fname = services.cari_gambar_kerja(s)
+                    if gambar_fname:
+                        img_url = f"/uploads/{gambar_fname}"
+                        ui.button(
+                            "Gambar Kerja",
+                            icon="image",
+                            on_click=lambda u=img_url, title=s.no_po: _open_image_dialog(u, title),
+                        ).props("size=sm color=indigo")
+
+                    stage_sel = ui.select(
+                        list(VALID_PPIC_STAGES),
+                        value=s.stage_ppic if s.stage_ppic in VALID_PPIC_STAGES else VALID_PPIC_STAGES[0],
+                        label="Tahap",
+                    ).classes("w-36").props("dense outlined")
+                    hpp_in = ui.number("Tambah Biaya HPP (Rp)", value=0, min=0).classes("w-44").props("dense outlined")
+
+                    def simpan_ppic(item=s, stg=stage_sel, hpp=hpp_in):
+                        updated, msg = services.update_progress_ppic(
+                            user,
+                            item.id,
+                            stg.value,
+                            hpp.value if hpp.value is not None else 0.0,
+                        )
+                        ui.notify(msg, type="positive" if updated else "negative")
+                        if updated:
+                            refresh_fn("ppic_schedule")
+
+                    ui.button("Simpan", icon="save", on_click=simpan_ppic).props("size=sm color=primary")
+
+
+# --- 6. MODUL OWNER: LABA/RUGI, EXPORT EXCEL, USER & AUDIT LOG ---
+def tampil_modul_owner(user: dict, refresh_fn):
+    with ui.row().classes("w-full justify-between items-center mb-4 flex-wrap gap-2"):
+        ui.label("Laporan Laba/Rugi per Job Order & Audit Log").classes("text-xl font-bold")
+
+        def download_excel():
+            xlsx_bytes, msg = services.export_laporan_excel(user)
+            if xlsx_bytes:
+                ui.download(xlsx_bytes, f"Laporan_ERP_{date.today().strftime('%Y%m%d')}.xlsx")
+                ui.notify(msg, type="positive")
+            else:
+                ui.notify(msg, type="negative")
+
+        ui.button("Export Laporan Excel (.xlsx)", icon="download", on_click=download_excel).props("color=green")
+
+    with Session(models.engine) as session:
+        orders = session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()
+        users = session.exec(select(User).order_by(User.id.asc())).all()
+        logs = session.exec(select(AuditLog).order_by(AuditLog.id.desc()).limit(200)).all()
+
+    cols = [
+        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+        {"name": "status_bayar", "label": "Bayar", "field": "status_bayar", "align": "center"},
+        {"name": "stage_ppic", "label": "Stage", "field": "stage_ppic", "align": "center"},
+        {"name": "omzet", "label": "Nilai PO", "field": "omzet", "align": "right"},
+        {"name": "hpp", "label": "HPP Aktual", "field": "hpp", "align": "right"},
+        {"name": "laba", "label": "Laba Kotor", "field": "laba", "align": "right"},
+    ]
+    rows = [
+        {
+            "no_po": o.no_po,
+            "nama_klien": o.nama_klien,
+            "status_bayar": o.status_bayar,
+            "stage_ppic": o.stage_ppic,
+            "omzet": f"Rp {o.total_nilai_po:,.0f}",
+            "hpp": f"Rp {o.hpp_aktual:,.0f}",
+            "laba": f"Rp {(o.total_nilai_po - o.hpp_aktual):,.0f}",
+        }
+        for o in orders
+    ]
+    ui.table(columns=cols, rows=rows, row_key="no_po", pagination=10).classes("w-full mb-4")
+
+    if orders:
+        ui.label("Manajemen Hapus PO (Dengan Konfirmasi)").classes("font-bold mt-2 mb-2 text-sm text-gray-700")
+        for jo in orders:
+            with ui.row().classes("items-center gap-2 mb-1"):
+                ui.label(f"{jo.no_po} ({jo.nama_klien}) - Rp {jo.total_nilai_po:,.0f}").classes("text-sm")
+
+                def confirm_delete_po(item=jo):
+                    with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                        ui.label("Konfirmasi Hapus Job Order").classes("text-lg font-bold text-rose-700")
+                        ui.label(
+                            f"Anda yakin ingin menghapus PO '{item.no_po}' ({item.nama_klien}) secara permanen? "
+                            "Gambar kerja terkait juga akan dihapus."
+                        ).classes("text-sm mt-2")
+                        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                            ui.button("Batal", on_click=dlg.close).props("flat")
+
+                            def do_delete():
+                                ok, msg = services.hapus_job_order(user, item.id)
+                                ui.notify(msg, type="positive" if ok else "negative")
+                                dlg.close()
+                                if ok:
+                                    refresh_fn("owner_report")
+
+                            ui.button("Hapus Permanen", color="red", on_click=do_delete)
+                    dlg.open()
+
+                ui.button("Hapus PO", icon="delete", color="red", on_click=confirm_delete_po).props("size=xs flat")
+
+    # Manajemen Pengguna
+    with ui.expansion("Manajemen Pengguna (Tambah Staf)", icon="group_add").classes("w-full bg-white shadow mt-6"):
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            u_new = ui.input("Username").classes("w-44").props("outlined dense")
+            n_new = ui.input("Nama Lengkap").classes("w-56").props("outlined dense")
+            p_new = ui.input("Password", password=True, password_toggle_button=True).classes("w-44").props("outlined dense")
+            r_new = ui.select(list(VALID_ROLES), value="sales", label="Role").classes("w-36").props("outlined dense")
+
+        def tambah_user():
+            created, msg = services.buat_user(
+                user,
+                u_new.value or "",
+                p_new.value or "",
+                n_new.value or "",
+                r_new.value or "",
+            )
+            ui.notify(msg, type="positive" if created else "negative")
+            if created:
+                refresh_fn("owner_report")
+
+        ui.button("Tambah Pengguna", icon="person_add", on_click=tambah_user).classes("mt-2 bg-blue-600 text-white")
+
+        user_cols = [
+            {"name": "username", "label": "Username", "field": "username", "align": "left"},
+            {"name": "nama_lengkap", "label": "Nama Lengkap", "field": "nama_lengkap", "align": "left"},
+            {"name": "role", "label": "Role", "field": "role", "align": "center"},
+        ]
+        user_rows = [{"username": u.username, "nama_lengkap": u.nama_lengkap, "role": u.role.upper()} for u in users]
+        ui.table(columns=user_cols, rows=user_rows, row_key="username").classes("w-full mt-3")
+
+    # Audit Trail (Searchable & Paginated)
+    ui.label("Audit Trail (200 Aktivitas Terbaru)").classes("font-bold mt-6 mb-2")
+    log_cols = [
+        {"name": "waktu", "label": "Waktu", "field": "waktu", "sortable": True, "align": "left"},
+        {"name": "role", "label": "Role", "field": "role", "sortable": True, "align": "center"},
+        {"name": "username", "label": "User", "field": "username", "sortable": True, "align": "left"},
+        {"name": "aktivitas", "label": "Aktivitas", "field": "aktivitas", "align": "left"},
+    ]
+    log_rows = [
+        {
+            "id": l.id,
+            "waktu": (l.waktu.astimezone() if l.waktu.tzinfo else l.waktu).strftime("%d-%m-%Y %H:%M:%S"),
+            "role": l.role.upper(),
+            "username": l.username,
+            "aktivitas": l.aktivitas,
+        }
+        for l in logs
+    ]
+    search_log = ui.input("Cari Audit Log (user / role / aktivitas)...").classes("w-80 mb-2").props("outlined dense clearable")
+    tbl_log = ui.table(columns=log_cols, rows=log_rows, row_key="id", pagination=15).classes("w-full")
+    search_log.bind_value_to(tbl_log, "filter")
+
+
+if __name__ in {"__main__", "__mp_main__"}:
+    ui.run(
+        host=os.environ.get("ERP_HOST", "0.0.0.0"),
+        port=int(os.environ.get("ERP_PORT", "8080")),
+        title="Mini-ERP Manufaktur",
+        storage_secret=get_storage_secret(),
+        reload=False,
+        show=os.environ.get("ERP_OPEN_BROWSER", "0") == "1",
+    )
