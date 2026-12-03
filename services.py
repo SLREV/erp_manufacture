@@ -365,6 +365,118 @@ def hapus_customer(user: dict, customer_id: int) -> tuple[bool, str]:
 
 
 # --- STAF 2: PENAWARAN & PAJAK ---
+def normalize_quotation_items(
+    raw_items: Optional[list[dict]],
+    fallback_desc: str = "",
+    fallback_qty: int = 1,
+    fallback_harga: float = 0.0,
+) -> tuple[list[dict], str]:
+    """Validasi & normalisasi daftar item Penawaran (Part Name bisa banyak baris)."""
+    if raw_items is not None and len(raw_items) > 0:
+        cleaned: list[dict] = []
+        for idx, item in enumerate(raw_items, start=1):
+            part_name = str(item.get("part_name") or item.get("nama_item") or "").strip()
+            if not part_name:
+                return [], f"Part Name baris ke-{idx} wajib diisi."
+            item_number = str(item.get("item_number", "")).strip()
+            no_cs = str(item.get("no_cs", "")).strip()
+            type_of_work = str(item.get("type_of_work", "")).strip()
+            satuan = str(item.get("satuan", "UNIT")).strip() or "UNIT"
+            try:
+                qty = int(item.get("qty", 0))
+                harga = float(item.get("harga_satuan", item.get("prices", 0)))
+            except (TypeError, ValueError):
+                return [], f"Qty dan Prices baris ke-{idx} harus berupa angka valid."
+            if qty <= 0:
+                return [], f"Qty baris ke-{idx} harus lebih besar dari 0."
+            if harga < 0:
+                return [], f"Prices baris ke-{idx} tidak boleh negatif."
+            cleaned.append(
+                {
+                    "item_number": item_number,
+                    "no_cs": no_cs,
+                    "part_name": part_name,
+                    "type_of_work": type_of_work,
+                    "qty": qty,
+                    "satuan": satuan,
+                    "harga_satuan": harga,
+                    "subtotal": round(qty * harga, 2),
+                }
+            )
+        return cleaned, ""
+
+    desc = str(fallback_desc or "").strip()
+    if not desc:
+        return [], "Minimal 1 item / Part Name wajib diisi."
+    try:
+        qty = int(fallback_qty)
+        harga = float(fallback_harga)
+    except (TypeError, ValueError):
+        return [], "Qty dan Harga Satuan harus berupa angka valid."
+    if qty <= 0:
+        return [], "Qty harus lebih besar dari 0."
+    if harga < 0:
+        return [], "Harga satuan tidak boleh negatif."
+    return (
+        [
+            {
+                "item_number": "",
+                "no_cs": "",
+                "part_name": desc,
+                "type_of_work": "",
+                "qty": qty,
+                "satuan": "UNIT",
+                "harga_satuan": harga,
+                "subtotal": round(qty * harga, 2),
+            }
+        ],
+        "",
+    )
+
+
+def get_quotation_items(sq) -> list[dict]:
+    """Ambil daftar item Penawaran dari items_json (fallback otomatis untuk data lama)."""
+    raw_json = getattr(sq, "items_json", "") or ""
+    if raw_json and raw_json != "[]":
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, list) and parsed:
+                result = []
+                for it in parsed:
+                    qty = max(1, int(it.get("qty", 1)))
+                    harga = float(it.get("harga_satuan", it.get("prices", 0.0)))
+                    result.append(
+                        {
+                            "item_number": str(it.get("item_number", "")).strip(),
+                            "no_cs": str(it.get("no_cs", "")).strip(),
+                            "part_name": str(it.get("part_name") or it.get("nama_item") or "").strip(),
+                            "type_of_work": str(it.get("type_of_work", "")).strip(),
+                            "qty": qty,
+                            "satuan": str(it.get("satuan", "UNIT")).strip() or "UNIT",
+                            "harga_satuan": harga,
+                            "subtotal": round(float(it.get("subtotal", qty * harga)), 2),
+                        }
+                    )
+                return result
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+
+    qty = max(1, int(getattr(sq, "qty", 1) or 1))
+    harga = float(getattr(sq, "harga_satuan", 0.0) or 0.0)
+    return [
+        {
+            "item_number": "",
+            "no_cs": "",
+            "part_name": str(getattr(sq, "deskripsi_jasa", "")).strip(),
+            "type_of_work": "",
+            "qty": qty,
+            "satuan": "UNIT",
+            "harga_satuan": harga,
+            "subtotal": round(qty * harga, 2),
+        }
+    ]
+
+
 def hitung_penawaran(
     qty: int,
     harga_satuan: float,
@@ -372,6 +484,15 @@ def hitung_penawaran(
     pph23_persen: float = 2.0,
 ) -> dict:
     subtotal = round(qty * harga_satuan, 2)
+    return hitung_penawaran_subtotal(subtotal, ppn_persen, pph23_persen)
+
+
+def hitung_penawaran_subtotal(
+    subtotal: float,
+    ppn_persen: float = 11.0,
+    pph23_persen: float = 2.0,
+) -> dict:
+    subtotal = round(float(subtotal), 2)
     ppn = round(subtotal * (ppn_persen / 100.0), 2)
     pph23 = round(subtotal * (pph23_persen / 100.0), 2)
     total_netto = round(subtotal + ppn - pph23, 2)
@@ -383,61 +504,194 @@ def hitung_penawaran(
     }
 
 
+def _parse_sq_payload(data: dict) -> tuple[Optional[dict], str]:
+    no_penawaran = str(data.get("no_penawaran", "")).strip()
+    nama_klien = str(data.get("nama_klien", "")).strip()
+    if not no_penawaran or not nama_klien:
+        return None, "Nomor Penawaran dan Nama Klien wajib diisi."
+
+    raw_items = data.get("items")
+    items, err = normalize_quotation_items(
+        raw_items if isinstance(raw_items, list) and len(raw_items) > 0 else None,
+        fallback_desc=str(data.get("deskripsi_jasa", "")),
+        fallback_qty=data.get("qty", 0),
+        fallback_harga=data.get("harga_satuan", 0),
+    )
+    if err:
+        return None, err
+
+    try:
+        ppn_persen = float(data.get("ppn_persen", 11.0))
+        pph23_persen = float(data.get("pph23_persen", 2.0))
+    except (TypeError, ValueError):
+        return None, "PPN dan PPh 23 harus berupa angka valid."
+
+    if not (0.0 <= ppn_persen <= 100.0) or not (0.0 <= pph23_persen <= 100.0):
+        return None, "Persentase PPN dan PPh 23 harus berada antara 0% dan 100%."
+
+    raw_tgl = data.get("tanggal")
+    if isinstance(raw_tgl, date):
+        tanggal = raw_tgl
+    elif raw_tgl:
+        try:
+            tanggal = date.fromisoformat(str(raw_tgl).strip())
+        except ValueError:
+            return None, "Format tanggal penawaran tidak valid (gunakan YYYY-MM-DD)."
+    else:
+        tanggal = date.today()
+
+    subtotal = round(sum(it["subtotal"] for it in items), 2)
+    total_qty = sum(it["qty"] for it in items)
+    avg_harga = round(subtotal / total_qty, 2) if total_qty > 0 else 0.0
+    calc = hitung_penawaran_subtotal(subtotal, ppn_persen, pph23_persen)
+
+    if len(items) == 1:
+        deskripsi_summary = items[0]["part_name"]
+    else:
+        deskripsi_summary = "; ".join(f"{it['part_name']} ({it['qty']} {it['satuan']})" for it in items)
+
+    return {
+        "no_penawaran": no_penawaran,
+        "tanggal": tanggal,
+        "kota": str(data.get("kota", "Bekasi")).strip() or "Bekasi",
+        "nama_klien": nama_klien,
+        "alamat_klien": str(data.get("alamat_klien", "")).strip(),
+        "pic_klien": str(data.get("pic_klien", "")).strip(),
+        "departemen_klien": str(data.get("departemen_klien", "")).strip(),
+        "deskripsi_jasa": deskripsi_summary,
+        "items_json": json.dumps(items, ensure_ascii=False),
+        "qty": total_qty,
+        "harga_satuan": avg_harga,
+        "ppn_persen": ppn_persen,
+        "pph23_persen": pph23_persen,
+        "total_netto": calc["total_netto"],
+        "perkiraan_penyerahan": str(data.get("perkiraan_penyerahan", "30 Hari setelah terima PO")).strip()
+        or "30 Hari setelah terima PO",
+        "masa_berlaku": str(data.get("masa_berlaku", "1 Minggu dari penawaran")).strip()
+        or "1 Minggu dari penawaran",
+        "syarat_pembayaran": str(data.get("syarat_pembayaran", "30 Hari")).strip() or "30 Hari",
+        "catatan_pajak": str(data.get("catatan_pajak", "Harga belum termasuk PPN 11%")).strip(),
+        "nama_penandatangan": str(data.get("nama_penandatangan", "Yohanes Susanto")).strip() or "Yohanes Susanto",
+        "tampilkan_ttd": bool(data.get("tampilkan_ttd", True)),
+        "items": items,
+        "subtotal": subtotal,
+    }, ""
+
+
 def buat_penawaran(user: dict, data: dict) -> tuple[Optional[SalesQuotation], str]:
     if not _has_role(user, ("owner", "pajak")):
         return None, "Akses ditolak: hanya Staf Pajak atau Owner yang dapat membuat penawaran."
 
-    no_penawaran = str(data.get("no_penawaran", "")).strip()
-    nama_klien = str(data.get("nama_klien", "")).strip()
-    deskripsi = str(data.get("deskripsi_jasa", "")).strip()
+    parsed, err = _parse_sq_payload(data)
+    if err or not parsed:
+        return None, err
 
-    if not no_penawaran or not nama_klien or not deskripsi:
-        return None, "Nomor Penawaran, Nama Klien, dan Deskripsi Jasa wajib diisi."
-
-    try:
-        qty = int(data["qty"])
-        harga_satuan = float(data["harga_satuan"])
-        ppn_persen = float(data.get("ppn_persen", 11.0))
-        pph23_persen = float(data.get("pph23_persen", 2.0))
-    except (KeyError, TypeError, ValueError):
-        return None, "Qty, Harga Satuan, PPN, dan PPh 23 harus berupa angka valid."
-
-    if qty <= 0:
-        return None, "Qty harus lebih besar dari 0."
-    if harga_satuan < 0:
-        return None, "Harga satuan tidak boleh negatif."
-    if not (0.0 <= ppn_persen <= 100.0) or not (0.0 <= pph23_persen <= 100.0):
-        return None, "Persentase PPN dan PPh 23 harus berada antara 0% dan 100%."
-
-    calc = hitung_penawaran(qty, harga_satuan, ppn_persen, pph23_persen)
-
+    no_penawaran = parsed["no_penawaran"]
     with Session(models.engine) as session:
         if session.exec(select(SalesQuotation).where(SalesQuotation.no_penawaran == no_penawaran)).first():
             return None, f"Nomor Penawaran '{no_penawaran}' sudah digunakan."
 
         sq = SalesQuotation(
             no_penawaran=no_penawaran,
-            nama_klien=nama_klien,
-            deskripsi_jasa=deskripsi,
-            qty=qty,
-            harga_satuan=harga_satuan,
-            ppn_persen=ppn_persen,
-            pph23_persen=pph23_persen,
-            total_netto=calc["total_netto"],
+            tanggal=parsed["tanggal"],
+            kota=parsed["kota"],
+            nama_klien=parsed["nama_klien"],
+            alamat_klien=parsed["alamat_klien"],
+            pic_klien=parsed["pic_klien"],
+            departemen_klien=parsed["departemen_klien"],
+            deskripsi_jasa=parsed["deskripsi_jasa"],
+            items_json=parsed["items_json"],
+            qty=parsed["qty"],
+            harga_satuan=parsed["harga_satuan"],
+            ppn_persen=parsed["ppn_persen"],
+            pph23_persen=parsed["pph23_persen"],
+            total_netto=parsed["total_netto"],
+            perkiraan_penyerahan=parsed["perkiraan_penyerahan"],
+            masa_berlaku=parsed["masa_berlaku"],
+            syarat_pembayaran=parsed["syarat_pembayaran"],
+            catatan_pajak=parsed["catatan_pajak"],
+            nama_penandatangan=parsed["nama_penandatangan"],
+            tampilkan_ttd=parsed["tampilkan_ttd"],
         )
         session.add(sq)
         catat_log(
             session,
             user,
-            f"Membuat Penawaran {sq.no_penawaran} untuk {sq.nama_klien} (Netto Rp {sq.total_netto:,.0f})",
+            f"Membuat Penawaran {sq.no_penawaran} untuk {sq.nama_klien} "
+            f"({len(parsed['items'])} item, Subtotal Rp {parsed['subtotal']:,.0f}, Netto Rp {sq.total_netto:,.0f})",
         )
         try:
             session.commit()
             session.refresh(sq)
-            return sq, f"Penawaran '{sq.no_penawaran}' berhasil disimpan!"
+            return sq, f"Penawaran '{sq.no_penawaran}' ({len(parsed['items'])} item) berhasil disimpan!"
         except IntegrityError:
             session.rollback()
             return None, f"Nomor Penawaran '{no_penawaran}' sudah digunakan."
+
+
+def update_penawaran(user: dict, sq_id: int, data: dict) -> tuple[Optional[SalesQuotation], str]:
+    if not _has_role(user, ("owner", "pajak")):
+        return None, "Akses ditolak: hanya Staf Pajak atau Owner yang dapat mengedit penawaran."
+
+    parsed, err = _parse_sq_payload(data)
+    if err or not parsed:
+        return None, err
+
+    with Session(models.engine) as session:
+        sq = session.get(SalesQuotation, sq_id)
+        if not sq:
+            return None, "Data penawaran tidak ditemukan."
+
+        no_baru = parsed["no_penawaran"]
+        if no_baru != sq.no_penawaran:
+            if session.exec(select(SalesQuotation).where(SalesQuotation.no_penawaran == no_baru)).first():
+                return None, f"Nomor Penawaran '{no_baru}' sudah digunakan."
+
+        sq.no_penawaran = no_baru
+        sq.tanggal = parsed["tanggal"]
+        sq.kota = parsed["kota"]
+        sq.nama_klien = parsed["nama_klien"]
+        sq.alamat_klien = parsed["alamat_klien"]
+        sq.pic_klien = parsed["pic_klien"]
+        sq.departemen_klien = parsed["departemen_klien"]
+        sq.deskripsi_jasa = parsed["deskripsi_jasa"]
+        sq.items_json = parsed["items_json"]
+        sq.qty = parsed["qty"]
+        sq.harga_satuan = parsed["harga_satuan"]
+        sq.ppn_persen = parsed["ppn_persen"]
+        sq.pph23_persen = parsed["pph23_persen"]
+        sq.total_netto = parsed["total_netto"]
+        sq.perkiraan_penyerahan = parsed["perkiraan_penyerahan"]
+        sq.masa_berlaku = parsed["masa_berlaku"]
+        sq.syarat_pembayaran = parsed["syarat_pembayaran"]
+        sq.catatan_pajak = parsed["catatan_pajak"]
+        sq.nama_penandatangan = parsed["nama_penandatangan"]
+        sq.tampilkan_ttd = parsed["tampilkan_ttd"]
+
+        catat_log(
+            session,
+            user,
+            f"Mengedit Penawaran {sq.no_penawaran} ({sq.nama_klien}, {len(parsed['items'])} item, Subtotal Rp {parsed['subtotal']:,.0f})",
+        )
+        session.commit()
+        session.refresh(sq)
+        return sq, f"Penawaran '{sq.no_penawaran}' berhasil diperbarui!"
+
+
+def hapus_penawaran(user: dict, sq_id: int) -> tuple[bool, str]:
+    if not _has_role(user, ("owner", "pajak")):
+        return False, "Akses ditolak: hanya Staf Pajak atau Owner yang dapat menghapus penawaran."
+
+    with Session(models.engine) as session:
+        sq = session.get(SalesQuotation, sq_id)
+        if not sq:
+            return False, "Data penawaran tidak ditemukan."
+        no_sq = sq.no_penawaran
+        klien = sq.nama_klien
+        catat_log(session, user, f"Menghapus Penawaran {no_sq} ({klien})")
+        session.delete(sq)
+        session.commit()
+        return True, f"Penawaran '{no_sq}' berhasil dihapus."
 
 
 def batalkan_penawaran(user: dict, sq_id: int) -> tuple[bool, str]:

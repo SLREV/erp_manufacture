@@ -97,6 +97,11 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             assert bg_resp.status_code == 200
             assert bg_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
 
+            for q_kind in ("header", "footer", "signature"):
+                q_resp = await user.http_client.get(f"/quotation-asset/{q_kind}")
+                assert q_resp.status_code == 200
+                assert q_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
             await user.open("/")
             await user.should_see("PT MANNA ENGINEERING TEKNIK INDONESIA")
 
@@ -119,6 +124,11 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Penawaran & Pajak").click()
             await user.should_see("Modul Administrasi Pajak & Penawaran")
+            await user.should_see("+ Tambah Part / Item")
+            await user.should_see("Preview Penawaran")
+            user.find("Preview Penawaran").click()
+            await user.should_see("Preview Penawaran Harga")
+            user.find("Tutup Preview").click()
 
             user.find("Input PO Masuk").click()
             await user.should_see("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)")

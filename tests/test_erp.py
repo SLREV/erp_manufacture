@@ -1073,3 +1073,123 @@ def test_ppic_progress_schedule_per_customer_and_pdf(erp_env):
     )
     assert sched_pdf.startswith(b"%PDF-")
     assert len(sched_pdf) > 1_500
+
+
+def test_penawaran_multi_item_format_manna_and_pdf(erp_env):
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+
+    # Multi-item quotation matching PT. MANNA official format
+    sq, msg = services.buat_penawaran(
+        staf2,
+        {
+            "no_penawaran": "Ph-MANNA/0204 - VI/2026",
+            "tanggal": "2026-06-12",
+            "kota": "Bekasi",
+            "nama_klien": "PT. AKEBONO BRAKE ASTRA IND",
+            "alamat_klien": "Jl. Pegangsaan II Blok A1 Km 1,6\nKelapa Gading Jakarta Utara",
+            "pic_klien": "Bp. Kusnadi",
+            "departemen_klien": "Purchasing",
+            "items": [
+                {
+                    "item_number": "B0038/ENG/03/26",
+                    "no_cs": "CS 0449 C 26",
+                    "part_name": "MACHINE AUTO BOOT INSTALL",
+                    "type_of_work": "ASSY PART",
+                    "qty": 1,
+                    "satuan": "UNIT",
+                    "harga_satuan": 12_375_000,
+                },
+                {
+                    "item_number": "B0039/ENG/03/26",
+                    "no_cs": "CS 0450 C 26",
+                    "part_name": "JIG CHECKING CALIPER DISC BRAKE",
+                    "type_of_work": "FABRIKASI",
+                    "qty": 2,
+                    "satuan": "SET",
+                    "harga_satuan": 4_000_000,
+                },
+            ],
+            "ppn_persen": 11.0,
+            "pph23_persen": 2.0,
+            "perkiraan_penyerahan": "30 Hari setelah terima PO",
+            "masa_berlaku": "1 Minggu dari penawaran",
+            "syarat_pembayaran": "30 Hari",
+            "catatan_pajak": "Harga belum termasuk PPN 11%",
+            "nama_penandatangan": "Yohanes Susanto",
+            "tampilkan_ttd": True,
+        },
+    )
+    assert sq is not None, msg
+    items = services.get_quotation_items(sq)
+    assert len(items) == 2
+    assert sum(it["subtotal"] for it in items) == 20_375_000.0
+    assert sq.qty == 3
+    assert sq.pic_klien == "Bp. Kusnadi"
+    assert sq.departemen_klien == "Purchasing"
+    assert sq.nama_penandatangan == "Yohanes Susanto"
+
+    # Staf 1 blocked from editing/deleting quotations
+    assert services.update_penawaran(staf1, sq.id, {"no_penawaran": sq.no_penawaran, "nama_klien": sq.nama_klien, "items": items})[0] is None
+    assert not services.hapus_penawaran(staf1, sq.id)[0]
+
+    # Staf 2 adds a 3rd Part Name row via update_penawaran
+    updated, msg_u = services.update_penawaran(
+        staf2,
+        sq.id,
+        {
+            "no_penawaran": sq.no_penawaran,
+            "tanggal": "2026-06-12",
+            "kota": "Bekasi",
+            "nama_klien": sq.nama_klien,
+            "alamat_klien": sq.alamat_klien,
+            "pic_klien": sq.pic_klien,
+            "departemen_klien": sq.departemen_klien,
+            "items": [
+                *items,
+                {
+                    "item_number": "B0040/ENG/03/26",
+                    "no_cs": "CS 0451 C 26",
+                    "part_name": "SHAFT PRESISI S45C",
+                    "type_of_work": "MACHINING",
+                    "qty": 5,
+                    "satuan": "PCS",
+                    "harga_satuan": 500_000,
+                },
+            ],
+            "nama_penandatangan": "Yohanes Susanto",
+            "tampilkan_ttd": True,
+        },
+    )
+    assert updated is not None, msg_u
+    assert len(services.get_quotation_items(updated)) == 3
+    assert sum(it["subtotal"] for it in services.get_quotation_items(updated)) == 22_875_000.0
+
+    # PDF generation from saved model AND from draft dict both succeed cleanly
+    pdf_saved = pdf_gen.generate_penawaran_pdf(updated)
+    assert pdf_saved.startswith(b"%PDF-") and len(pdf_saved) > 50_000
+
+    draft_many = {
+        "no_penawaran": "Ph-MANNA/0999 - XII/2026",
+        "tanggal": "2026-12-03",
+        "nama_klien": "PT. AKEBONO BRAKE ASTRA IND",
+        "items": [
+            {
+                "item_number": f"B{i:04d}/ENG/12/26",
+                "no_cs": f"CS {i:04d} C 26",
+                "part_name": f"PRECISION PART COMPONENT #{i} FOR AUTO ASSEMBLY LINE",
+                "type_of_work": "MACHINING",
+                "qty": i,
+                "satuan": "UNIT",
+                "harga_satuan": 1_000_000,
+            }
+            for i in range(1, 26)
+        ],
+    }
+    pdf_many = pdf_gen.generate_penawaran_pdf(draft_many)
+    assert pdf_many.startswith(b"%PDF-") and len(pdf_many) > 50_000
+
+    # Delete quotation works for Staf 2
+    ok_del, _ = services.hapus_penawaran(staf2, updated.id)
+    assert ok_del
+

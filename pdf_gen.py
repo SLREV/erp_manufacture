@@ -298,69 +298,426 @@ def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0, company: Optional[m
     return bytes(pdf.output())
 
 
+def _wrap_text_lines(pdf: FPDF, text: str, max_w: float) -> list[str]:
+    """Pecah teks menjadi beberapa baris yang muat dalam lebar max_w (mm)."""
+    safe = _safe_text(text)
+    if not safe:
+        return [""]
+    lines: list[str] = []
+    for raw_para in safe.splitlines():
+        words = raw_para.split()
+        if not words:
+            lines.append("")
+            continue
+        cur = ""
+        for word in words:
+            candidate = f"{cur} {word}".strip() if cur else word
+            if pdf.get_string_width(candidate) <= max_w:
+                cur = candidate
+            else:
+                if cur:
+                    lines.append(cur)
+                if pdf.get_string_width(word) <= max_w:
+                    cur = word
+                else:
+                    # Potong kata super panjang agar tidak keluar kolom
+                    chunk = ""
+                    for ch in word:
+                        if pdf.get_string_width(chunk + ch) <= max_w:
+                            chunk += ch
+                        else:
+                            if chunk:
+                                lines.append(chunk)
+                            chunk = ch
+                    cur = chunk
+        if cur:
+            lines.append(cur)
+    return lines or [""]
+
+
+def _fmt_date_id_long(value) -> str:
+    """Format tanggal Indonesia panjang, misal: '12 Juni 2026'."""
+    if isinstance(value, date):
+        return f"{value.day} {_BULAN_ID[value.month]} {value.year}"
+    raw = str(value or "").strip()
+    if raw:
+        try:
+            d = date.fromisoformat(raw[:10])
+            return f"{d.day} {_BULAN_ID[d.month]} {d.year}"
+        except ValueError:
+            return _safe_text(raw)
+    today = date.today()
+    return f"{today.day} {_BULAN_ID[today.month]} {today.year}"
+
+
+def _sq_attr(sq, name: str, default=""):
+    if isinstance(sq, dict):
+        return sq.get(name, default)
+    return getattr(sq, name, default)
+
+
 def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) -> bytes:
-    """Cetak PDF Penawaran Harga (Sales Quotation) beserta Kop Surat, PPN & PPh 23."""
-    profile = _resolve_company(company)
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
-    _render_header(pdf, "PENAWARAN HARGA (QUOTATION)", company=profile)
+    """Cetak PDF Penawaran Harga (Sales Quotation) persis format resmi PT. MANNA
+    Engineering Teknik Indonesia (multi-item Part Name, Kop Surat merah-hijau,
+    stempel & tanda tangan Yohanes Susanto, serta footer alamat merah).
+    """
+    _resolve_company(company)
 
-    meta_rows = [
-        ("No. Penawaran", sq.no_penawaran),
-        ("Tanggal", _fmt_date(getattr(sq, "tanggal", date.today()))),
-        ("Kepada Klien", sq.nama_klien),
-        ("Status", sq.status),
-    ]
-    for label, val in meta_rows:
-        pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(45, 7, _safe_text(label), border=0)
-        pdf.set_font("Helvetica", "", 10)
-        pdf.cell(0, 7, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.ln(5)
+    # Ekstrak daftar item (mendukung objek SalesQuotation maupun dict draft untuk preview)
+    if isinstance(sq, dict):
+        raw_items = sq.get("items")
+        items, _ = services.normalize_quotation_items(
+            raw_items if isinstance(raw_items, list) and len(raw_items) > 0 else None,
+            fallback_desc=str(sq.get("deskripsi_jasa", "")),
+            fallback_qty=sq.get("qty", 1) or 1,
+            fallback_harga=sq.get("harga_satuan", 0.0) or 0.0,
+        )
+        if not items:
+            items = [
+                {
+                    "item_number": "",
+                    "no_cs": "",
+                    "part_name": str(sq.get("deskripsi_jasa", "")).strip(),
+                    "type_of_work": "",
+                    "qty": 1,
+                    "satuan": "UNIT",
+                    "harga_satuan": 0.0,
+                    "subtotal": 0.0,
+                }
+            ]
+    else:
+        items = services.get_quotation_items(sq)
 
-    subtotal = round(sq.qty * sq.harga_satuan, 2)
-    ppn = round(subtotal * (sq.ppn_persen / 100.0), 2)
-    pph23 = round(subtotal * (sq.pph23_persen / 100.0), 2)
-
-    pdf.set_fill_color(230, 235, 245)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(90, 8, "Deskripsi Pekerjaan / Jasa", border=1, align="L", fill=True)
-    pdf.cell(25, 8, "Qty", border=1, align="C", fill=True)
-    pdf.cell(35, 8, "Harga Satuan", border=1, align="R", fill=True)
-    pdf.cell(40, 8, "Subtotal", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-
-    pdf.set_font("Helvetica", "", 10)
-    _render_row_with_wrapping(
-        pdf,
-        sq.deskripsi_jasa,
-        90,
-        [
-            (25, str(sq.qty), "C"),
-            (35, f"{sq.harga_satuan:,.0f}", "R"),
-            (40, f"{subtotal:,.0f}", "R"),
-        ],
+    no_penawaran = str(_sq_attr(sq, "no_penawaran", "")).strip()
+    tanggal_val = _sq_attr(sq, "tanggal", date.today())
+    kota = str(_sq_attr(sq, "kota", "Bekasi") or "Bekasi").strip()
+    nama_klien = str(_sq_attr(sq, "nama_klien", "")).strip()
+    alamat_klien = str(_sq_attr(sq, "alamat_klien", "") or "").strip()
+    if not alamat_klien and nama_klien:
+        alamat_klien = services.cari_alamat_klien(nama_klien)
+    pic_klien = str(_sq_attr(sq, "pic_klien", "") or "").strip()
+    departemen_klien = str(_sq_attr(sq, "departemen_klien", "") or "").strip()
+    perkiraan_penyerahan = (
+        str(_sq_attr(sq, "perkiraan_penyerahan", "30 Hari setelah terima PO") or "").strip()
+        or "30 Hari setelah terima PO"
     )
-    pdf.ln(5)
+    masa_berlaku = (
+        str(_sq_attr(sq, "masa_berlaku", "1 Minggu dari penawaran") or "").strip()
+        or "1 Minggu dari penawaran"
+    )
+    syarat_pembayaran = (
+        str(_sq_attr(sq, "syarat_pembayaran", "30 Hari") or "").strip()
+        or "30 Hari"
+    )
+    catatan_pajak = str(_sq_attr(sq, "catatan_pajak", "Harga belum termasuk PPN 11%") or "").strip()
+    nama_penandatangan = (
+        str(_sq_attr(sq, "nama_penandatangan", "Yohanes Susanto") or "").strip()
+        or "Yohanes Susanto"
+    )
+    tampilkan_ttd = bool(_sq_attr(sq, "tampilkan_ttd", True))
 
-    summary_rows = [
-        ("Subtotal :", _fmt_rp(subtotal)),
-        (f"PPN ({sq.ppn_persen:g}%) :", _fmt_rp(ppn)),
-        (f"Potongan PPh 23 ({sq.pph23_persen:g}%) :", f"- {_fmt_rp(pph23)}"),
-        ("Total Netto :", _fmt_rp(sq.total_netto)),
+    header_img = models.resolve_asset_path(models.DEFAULT_QUOTATION_HEADER_ASSET)
+    footer_img = models.resolve_asset_path(models.DEFAULT_QUOTATION_FOOTER_ASSET)
+    sig_img = models.resolve_asset_path(models.DEFAULT_QUOTATION_SIG_ASSET)
+
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=False)
+    pdf.set_margins(15.0, 12.0, 15.0)
+
+    def _draw_page_chrome() -> None:
+        # 1) Kop Surat Header PT. MANNA (merah #E6232A & hijau #B2D027 + double line)
+        if header_img.is_file():
+            pdf.image(str(header_img), x=21.0, y=13.5, w=168.0)
+        else:
+            pdf.set_text_color(230, 35, 42)
+            pdf.set_font("Times", "B", 28)
+            pdf.set_xy(58.0, 16.0)
+            pdf.cell(128.0, 11.0, "PT. MANNA", align="C")
+            pdf.set_fill_color(178, 208, 39)
+            pdf.rect(62.0, 29.0, 120.0, 7.5, style="F")
+            pdf.set_font("Times", "B", 11)
+            pdf.set_xy(62.0, 29.3)
+            pdf.cell(120.0, 7.0, "E N G I N E E R I N G   T E K N I K   I N D O N E S I A", align="C")
+            pdf.set_draw_color(178, 208, 39)
+            pdf.set_line_width(0.6)
+            pdf.line(21.0, 44.0, 189.0, 44.0)
+            pdf.line(21.0, 45.4, 189.0, 45.4)
+            pdf.set_text_color(0, 0, 0)
+            pdf.set_draw_color(0, 0, 0)
+
+        # 2) Footer Alamat Merah PT. MANNA
+        if footer_img.is_file():
+            pdf.image(str(footer_img), x=31.0, y=272.5, w=148.0)
+        else:
+            pdf.set_text_color(230, 35, 42)
+            pdf.set_font("Helvetica", "", 8.5)
+            pdf.set_xy(15.0, 272.5)
+            pdf.cell(180.0, 4.3, "Taman Galaxi. Jl.Galaxi raya I. Blok B. No.289 - B. Jaka setia,", align="C")
+            pdf.set_xy(15.0, 276.8)
+            pdf.cell(180.0, 4.3, "Bekasi Selatan, Kota bekasi. (17147)", align="C")
+            pdf.set_xy(15.0, 281.1)
+            pdf.cell(
+                180.0,
+                4.3,
+                "Telp : 021-82419682, 021-82747921, Fax : 021-82419654  |  Email: santo.mannaindonesia@yahoo.com",
+                align="C",
+            )
+            pdf.set_text_color(0, 0, 0)
+
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_draw_color(0, 0, 0)
+
+    # Lebar kolom tabel (total = 180.0 mm pada A4 margin 15 mm)
+    col_x0 = 15.0
+    w_no = 7.0
+    w_item = 25.5
+    w_cs = 19.5
+    w_part = 49.0
+    w_work = 20.5
+    w_qty_num = 7.5
+    w_qty_unit = 11.0
+    w_price = 19.0
+    w_amount = 21.0
+
+    def _draw_table_header(y_pos: float) -> float:
+        hdr_h = 6.8
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.32)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Times", "B", 8.5)
+
+        headers = [
+            (w_no, "NO."),
+            (w_item, "Item Number"),
+            (w_cs, "NO CS"),
+            (w_part, "Part Name"),
+            (w_work, "Type of Work"),
+            (w_qty_num + w_qty_unit, "QTY"),
+            (w_price, "Prices"),
+            (w_amount, "Amount Price"),
+        ]
+        cx = col_x0
+        for cw, title in headers:
+            pdf.rect(cx, y_pos, cw, hdr_h)
+            pdf.set_xy(cx, y_pos + 0.3)
+            pdf.cell(cw, hdr_h - 0.6, title, border=0, align="C")
+            cx += cw
+        return y_pos + hdr_h
+
+    pdf.add_page()
+    _draw_page_chrome()
+
+    # --- Baris Tanggal (Kiri Atas) ---
+    pdf.set_font("Times", "", 10.5)
+    pdf.set_xy(15.0, 56.5)
+    pdf.cell(100.0, 5.5, _safe_text(f"{kota}, {_fmt_date_id_long(tanggal_val)}"), border=0, align="L")
+
+    # --- Blok 2 Kolom: Judul + No. Penawaran (Kiri) & Data Klien (Kanan) ---
+    meta_y = 68.5
+    pdf.set_font("Times", "B", 10.5)
+    pdf.set_xy(15.0, meta_y)
+    pdf.cell(90.0, 5.5, "PENAWARAN HARGA", border=0, align="L")
+
+    pdf.set_font("Times", "", 10.0)
+    pdf.set_xy(15.0, meta_y + 12.5)
+    pdf.cell(95.0, 5.5, _safe_text(f"NO: {no_penawaran}"), border=0, align="L")
+    left_end_y = meta_y + 19.0
+
+    # Kolom Kanan: Nama PT Klien, Alamat, Kepada, Departemen
+    rx = 127.0
+    rw = 68.0
+    ry = meta_y
+    pdf.set_font("Times", "B", 10.0)
+    for ln in _wrap_text_lines(pdf, nama_klien, rw):
+        pdf.set_xy(rx, ry)
+        pdf.cell(rw, 5.2, ln, border=0, align="L")
+        ry += 5.2
+
+    pdf.set_font("Times", "", 10.0)
+    if alamat_klien:
+        for ln in _wrap_text_lines(pdf, alamat_klien, rw):
+            pdf.set_xy(rx, ry)
+            pdf.cell(rw, 5.2, ln, border=0, align="L")
+            ry += 5.2
+
+    if pic_klien:
+        pdf.set_xy(rx + 4.5, ry)
+        pdf.cell(16.5, 5.2, "Kepada :", border=0, align="L")
+        pic_lines = _wrap_text_lines(pdf, pic_klien, rw - 21.0)
+        for p_idx, pln in enumerate(pic_lines):
+            pdf.set_xy(rx + 21.0, ry + p_idx * 5.2)
+            pdf.cell(rw - 21.0, 5.2, pln, border=0, align="L")
+        ry += max(1, len(pic_lines)) * 5.2
+
+    if departemen_klien:
+        dept_x = rx + 21.0 if pic_klien else rx + 4.5
+        for dln in _wrap_text_lines(pdf, departemen_klien, (rx + rw) - dept_x):
+            pdf.set_xy(dept_x, ry)
+            pdf.cell((rx + rw) - dept_x, 5.2, dln, border=0, align="L")
+            ry += 5.2
+
+    # --- Salam Pembuka ---
+    y = max(left_end_y + 13.0, ry + 7.0, 102.0)
+    pdf.set_font("Times", "", 11.0)
+    pdf.set_xy(15.0, y)
+    pdf.cell(180.0, 5.8, "Dengan hormat,", border=0, align="L")
+    y += 5.8
+    pdf.set_xy(15.0, y)
+    pdf.cell(
+        180.0,
+        5.8,
+        "Dengan ini kami mengajukan penawaran harga, dengan perincian sebagai berikut:",
+        border=0,
+        align="L",
+    )
+    y += 6.6
+
+    # --- Tabel Multi-Item Part Name ---
+    y = _draw_table_header(y)
+    max_body_y = 264.0
+    line_h = 4.2
+    grand_total = 0.0
+
+    for idx, it in enumerate(items, start=1):
+        qty_val = int(it.get("qty", 1) or 1)
+        price_val = float(it.get("harga_satuan", 0.0) or 0.0)
+        amt_val = round(float(it.get("subtotal", qty_val * price_val)), 2)
+        grand_total += amt_val
+
+        pdf.set_font("Times", "B", 7.3)
+        item_lines = _wrap_text_lines(pdf, str(it.get("item_number", "")), w_item - 1.2)
+        cs_lines = _wrap_text_lines(pdf, str(it.get("no_cs", "")), w_cs - 1.2)
+        part_lines = _wrap_text_lines(pdf, str(it.get("part_name", "")), w_part - 2.0)
+        work_lines = _wrap_text_lines(pdf, str(it.get("type_of_work", "")), w_work - 1.2)
+        unit_lines = _wrap_text_lines(pdf, str(it.get("satuan", "UNIT")), w_qty_unit - 0.8)
+
+        max_lines = max(len(item_lines), len(cs_lines), len(part_lines), len(work_lines), len(unit_lines), 1)
+        row_h = max(6.8, max_lines * line_h + 2.4)
+
+        if y + row_h > max_body_y:
+            pdf.add_page()
+            _draw_page_chrome()
+            y = _draw_table_header(54.0)
+
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.32)
+        pdf.set_font("Times", "B", 7.3)
+
+        cell_specs = [
+            (w_no, [str(idx)], "C", 0.0),
+            (w_item, item_lines, "C", 1.0),
+            (w_cs, cs_lines, "C", 1.0),
+            (w_part, part_lines, "L", 1.3),
+            (w_work, work_lines, "C", 1.0),
+            (w_qty_num, [f"{qty_val:,}"], "C", 0.5),
+            (w_qty_unit, unit_lines, "C", 0.5),
+            (w_price, [f"{price_val:,.0f}"], "R", 1.4),
+            (w_amount, [f"{amt_val:,.0f}"], "R", 1.4),
+        ]
+        cx = col_x0
+        for cw, lines, align, pad in cell_specs:
+            pdf.rect(cx, y, cw, row_h)
+            text_block_h = len(lines) * line_h
+            ty = y + (row_h - text_block_h) / 2.0
+            for ln in lines:
+                if align == "L":
+                    pdf.set_xy(cx + pad, ty)
+                    pdf.cell(cw - 2 * pad, line_h, ln, border=0, align="L")
+                elif align == "R":
+                    pdf.set_xy(cx + pad, ty)
+                    pdf.cell(cw - 2 * pad, line_h, ln, border=0, align="R")
+                else:
+                    pdf.set_xy(cx, ty)
+                    pdf.cell(cw, line_h, ln, border=0, align="C")
+                ty += line_h
+            cx += cw
+
+        y += row_h
+
+    # --- Baris TOTAL : di dalam tabel (garis vertikal tetap lurus sampai bawah) ---
+    tot_h = 6.8
+    if y + tot_h > max_body_y:
+        pdf.add_page()
+        _draw_page_chrome()
+        y = _draw_table_header(54.0)
+
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_line_width(0.32)
+    pdf.set_font("Times", "B", 8.5)
+    tot_cols = [
+        (w_no, ""),
+        (w_item, ""),
+        (w_cs, ""),
+        (w_part, ""),
+        (w_work, ""),
+        (w_qty_num, ""),
+        (w_qty_unit, ""),
+        (w_price, "TOTAL :"),
+        (w_amount, f"{grand_total:,.0f}"),
     ]
-    for idx, (lbl, val) in enumerate(summary_rows):
-        pdf.set_font("Helvetica", "B" if idx == len(summary_rows) - 1 else "", 10)
-        pdf.cell(150, 7, _safe_text(lbl), border=0, align="R")
-        pdf.cell(40, 7, _safe_text(val), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    cx = col_x0
+    for cw, txt in tot_cols:
+        pdf.rect(cx, y, cw, tot_h)
+        if txt:
+            pdf.set_xy(cx + 1.0, y + 0.3)
+            pdf.cell(cw - 2.4, tot_h - 0.6, txt, border=0, align="R")
+        cx += cw
+    y += tot_h
 
-    pdf.ln(14)
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(120, 6, "", border=0)
-    pdf.cell(70, 6, "Hormat Kami,", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-    pdf.ln(16)
-    pdf.cell(120, 6, "", border=0)
-    pdf.cell(70, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    # --- Syarat Penawaran + Penutup + Tanda Tangan & Stempel ---
+    # Pastikan blok syarat + tanda tangan tidak bertabrakan dengan footer merah (y=272.5)
+    terms_and_sig_need = 92.0
+    if y + terms_and_sig_need > 268.0:
+        pdf.add_page()
+        _draw_page_chrome()
+        y = 56.0
+    else:
+        y += 16.0 if len(items) <= 4 else 10.0
+
+    pdf.set_font("Times", "", 11.0)
+    terms = [
+        ("Perkiraan penyerahan barang", perkiraan_penyerahan),
+        ("Masa berlakunya penawaran", masa_berlaku),
+        ("Syarat pembayaran", syarat_pembayaran),
+    ]
+    for lbl, val in terms:
+        pdf.set_xy(15.0, y)
+        pdf.cell(112.0, 6.2, _safe_text(lbl), border=0, align="L")
+        pdf.set_xy(128.0, y)
+        pdf.cell(67.0, 6.2, _safe_text(f": {val}"), border=0, align="L")
+        y += 6.2
+
+    if catatan_pajak:
+        pdf.set_xy(15.0, y)
+        pdf.cell(180.0, 6.2, _safe_text(catatan_pajak), border=0, align="L")
+        y += 6.2
+
+    pdf.set_xy(15.0, y)
+    pdf.cell(180.0, 6.2, "Demikian penawaran harga yang dapat kami sampaikan.", border=0, align="L")
+    y += 6.2
+    pdf.set_xy(15.0, y)
+    pdf.cell(
+        180.0,
+        6.2,
+        "Sambil menunggu kabar baik dari bapak kami ucapkan terima kasih.",
+        border=0,
+        align="L",
+    )
+    y += 11.5
+
+    # Blok Tanda Tangan Kanan (Hormat kami + stempel/TTD + Yohanes Susanto)
+    sig_x = 128.0
+    sig_w = 50.0
+    pdf.set_font("Times", "", 11.5)
+    pdf.set_xy(sig_x, y)
+    pdf.cell(sig_w, 6.0, "Hormat kami", border=0, align="L")
+
+    if tampilkan_ttd and sig_img.is_file():
+        # Posisi stempel & tanda tangan tumpang tindih ringan seperti dokumen asli
+        pdf.image(str(sig_img), x=sig_x + 3.0, y=y + 2.5, w=34.0)
+
+    pdf.set_xy(sig_x, y + 31.0)
+    pdf.cell(sig_w, 6.0, _safe_text(nama_penandatangan), border=0, align="L")
 
     return bytes(pdf.output())
 

@@ -18,6 +18,9 @@ DEFAULT_COMPANY_ADDRESS = (
 )
 DEFAULT_LOGO_ASSET = "logo_manna.png"
 DEFAULT_LOGIN_BG_ASSET = "login_bg.png"
+DEFAULT_QUOTATION_HEADER_ASSET = "kop_penawaran_header.png"
+DEFAULT_QUOTATION_FOOTER_ASSET = "kop_penawaran_footer.png"
+DEFAULT_QUOTATION_SIG_ASSET = "ttd_yohanes_susanto.png"
 
 
 # --- Konfigurasi Direktori Data (Lintas Platform & Ramah PyInstaller) ---
@@ -209,13 +212,24 @@ class SalesQuotation(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     no_penawaran: str = Field(unique=True, index=True)
     tanggal: date = Field(default_factory=date.today)
+    kota: str = "Bekasi"
     nama_klien: str
+    alamat_klien: str = ""
+    pic_klien: str = ""
+    departemen_klien: str = ""
     deskripsi_jasa: str
+    items_json: str = "[]"  # JSON: [{item_number, no_cs, part_name, type_of_work, qty, satuan, harga_satuan, subtotal}]
     qty: int
     harga_satuan: float
     ppn_persen: float = 11.0
     pph23_persen: float = 2.0
     total_netto: float
+    perkiraan_penyerahan: str = "30 Hari setelah terima PO"
+    masa_berlaku: str = "1 Minggu dari penawaran"
+    syarat_pembayaran: str = "30 Hari"
+    catatan_pajak: str = "Harga belum termasuk PPN 11%"
+    nama_penandatangan: str = "Yohanes Susanto"
+    tampilkan_ttd: bool = True
     status: str = "Open"  # 'Open', 'Converted to PO', 'Canceled'
 
 
@@ -333,6 +347,19 @@ def _migrate_schema(target_engine) -> None:
         "purchaseordersupplier": [
             ("spesifikasi_produk", "TEXT DEFAULT ''"),
             ("items_json", "TEXT DEFAULT '[]'"),
+        ],
+        "salesquotation": [
+            ("kota", "VARCHAR DEFAULT 'Bekasi'"),
+            ("alamat_klien", "TEXT DEFAULT ''"),
+            ("pic_klien", "VARCHAR DEFAULT ''"),
+            ("departemen_klien", "VARCHAR DEFAULT ''"),
+            ("items_json", "TEXT DEFAULT '[]'"),
+            ("perkiraan_penyerahan", "VARCHAR DEFAULT '30 Hari setelah terima PO'"),
+            ("masa_berlaku", "VARCHAR DEFAULT '1 Minggu dari penawaran'"),
+            ("syarat_pembayaran", "VARCHAR DEFAULT '30 Hari'"),
+            ("catatan_pajak", "VARCHAR DEFAULT 'Harga belum termasuk PPN 11%'"),
+            ("nama_penandatangan", "VARCHAR DEFAULT 'Yohanes Susanto'"),
+            ("tampilkan_ttd", "BOOLEAN DEFAULT 1"),
         ],
     }
     with target_engine.begin() as conn:
