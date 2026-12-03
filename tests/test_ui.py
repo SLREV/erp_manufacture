@@ -114,7 +114,9 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             # 3) Successful login as owner -> navigates to /
             set_login_fields("owner", "123")
             user.find("MASUK SISTEM").click()
-            await user.should_see("Selamat Datang, Direktur / Pemilik")
+            await user.should_see("Selamat Datang, Direktur / Pemilik!")
+            await user.should_see("Selamat bekerja!")
+            await user.should_see("Ubah Nama")
             await user.should_see("Laba Kotor (Omzet - HPP Aktual)")
             await user.should_see("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)")
 
