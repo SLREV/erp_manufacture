@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import load_workbook
+from PIL import Image
 from sqlmodel import Session, select
 
 import models
@@ -63,9 +64,18 @@ def test_password_hashing_and_legacy_upgrade(erp_env):
         assert models.verify_pwd("oldpass", refreshed.password_hash)
 
 
-def test_default_users_login_and_change_password(erp_env):
+def test_default_users_staf1_staf2_and_change_password(erp_env):
     owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
     assert owner and owner["role"] == "owner"
+    assert staf1 and staf1["role"] == "sales"
+    assert staf2 and staf2["role"] == "pajak"
+    assert ppic and ppic["role"] == "ppic"
+    assert services.login_user("sales", "123") is None
+    assert services.login_user("pajak", "123") is None
     assert services.login_user("owner", "salah") is None
 
     ok, _ = services.ganti_password(owner, "salah", "baru123")
@@ -78,17 +88,41 @@ def test_default_users_login_and_change_password(erp_env):
     assert services.login_user("owner", "baru123") is not None
 
 
+def test_legacy_username_migration_sales_pajak_to_staf1_staf2(tmp_path, monkeypatch):
+    """Existing databases with 'sales' & 'pajak' automatically migrate to 'staf 1' & 'staf 2'."""
+    db_file = tmp_path / "legacy_users.db"
+    eng = models.create_erp_engine(f"sqlite:///{db_file.as_posix()}")
+    monkeypatch.setattr(models, "engine", eng)
+    models.SQLModel.metadata.create_all(eng)
+    with Session(eng) as session:
+        session.add_all([
+            models.User(username="owner", password_hash=models.hash_pwd("123"), nama_lengkap="Owner", role="owner"),
+            models.User(username="sales", password_hash=models.hash_pwd("123"), nama_lengkap="Sales", role="sales"),
+            models.User(username="pajak", password_hash=models.hash_pwd("123"), nama_lengkap="Pajak", role="pajak"),
+            models.User(username="ppic", password_hash=models.hash_pwd("123"), nama_lengkap="PPIC", role="ppic"),
+        ])
+        session.commit()
+
+    models.init_database(eng)
+
+    assert services.login_user("staf 1", "123")["role"] == "sales"
+    assert services.login_user("staf 2", "123")["role"] == "pajak"
+    assert services.login_user("sales", "123") is None
+    assert services.login_user("pajak", "123") is None
+    eng.dispose()
+
+
 def test_user_management_rbac(erp_env):
     owner = services.login_user("owner", "123")
-    sales = services.login_user("sales", "123")
+    staf1 = services.login_user("staf 1", "123")
 
-    created, _ = services.buat_user(sales, "baru", "pass123", "Staf Baru", "ppic")
+    created, _ = services.buat_user(staf1, "baru", "pass123", "Staf Baru", "ppic")
     assert created is None  # non-owner blocked
 
-    created, _ = services.buat_user(owner, "staf_ppic2", "pass123", "Staf PPIC 2", "ppic")
+    created, _ = services.buat_user(owner, "staf 3", "pass123", "Staf PPIC 2", "ppic")
     assert created is not None
 
-    dup, _ = services.buat_user(owner, "staf_ppic2", "pass123", "Dup", "ppic")
+    dup, _ = services.buat_user(owner, "staf 3", "pass123", "Dup", "ppic")
     assert dup is None
 
     bad_role, _ = services.buat_user(owner, "badrole", "pass123", "Bad", "superadmin")
@@ -134,52 +168,103 @@ def test_legacy_db_schema_migration(tmp_path):
     assert "gambar_kerja" in cols
 
 
-# --- 2. MASTER CUSTOMER TESTS ---
+# --- 2. COMPANY PROFILE & LOGO TESTS ---
+def test_company_profile_default_and_logo_upload(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+
+    profile = services.get_company_profile()
+    assert profile.nama_perusahaan == "PT MANNA ENGINEERING TEKNIK INDONESIA"
+    assert "GALAXI RAYA" in profile.alamat
+    assert "17147" in profile.alamat
+
+    # Default bundled Manna logo exists
+    default_logo = models.resolve_company_logo_path(profile)
+    assert default_logo is not None and default_logo.is_file()
+    assert default_logo.name == "logo_manna.png"
+
+    # Non-owner blocked from editing company profile or logo
+    denied, _ = services.update_company_profile(staf1, {"nama_perusahaan": "PT X", "alamat": "Jl X"})
+    assert denied is None
+
+    # Owner updates profile with contact & bank details
+    updated, msg = services.update_company_profile(
+        owner,
+        {
+            "nama_perusahaan": profile.nama_perusahaan,
+            "alamat": profile.alamat,
+            "telepon": "021-8240-1234",
+            "email": "admin@mannaengineering.co.id",
+            "npwp": "01.234.567.8-432.000",
+            "rekening_bank": "BCA 123-456-7890 a.n. PT MANNA ENGINEERING TEKNIK INDONESIA",
+        },
+    )
+    assert updated is not None, msg
+    assert updated.rekening_bank.startswith("BCA")
+
+    # Create a large valid PNG in memory and test resizing & saving
+    big_img = Image.new("RGBA", (1200, 1200), (120, 200, 50, 255))
+    buf = io.BytesIO()
+    big_img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    denied_logo, _ = services.simpan_logo_perusahaan(staf1, "logo.png", png_bytes)
+    assert denied_logo is None
+
+    fname, lmsg = services.simpan_logo_perusahaan(owner, "custom_logo.png", png_bytes)
+    assert fname == "company_logo.png", lmsg
+    saved_logo = models.resolve_company_logo_path(services.get_company_profile())
+    assert saved_logo.name == "company_logo.png"
+    with Image.open(saved_logo) as resized:
+        assert resized.size[0] <= 600 and resized.size[1] <= 600
+
+
+# --- 3. MASTER CUSTOMER TESTS ---
 def test_customer_crud_and_rbac(erp_env):
     owner = services.login_user("owner", "123")
-    sales = services.login_user("sales", "123")
+    staf1 = services.login_user("staf 1", "123")
     ppic = services.login_user("ppic", "123")
 
     # PPIC cannot add customer
     c, _ = services.buat_customer(ppic, {"kode_klien": "CL-1", "nama_perusahaan": "PT A"})
     assert c is None
 
-    c, _ = services.buat_customer(sales, {"kode_klien": "CL-001", "nama_perusahaan": "PT Maju Presisi", "npwp": "01.234.567.8-901.000"})
+    c, _ = services.buat_customer(staf1, {"kode_klien": "CL-001", "nama_perusahaan": "PT Maju Presisi", "npwp": "01.234.567.8-901.000"})
     assert c is not None
 
     # Duplicate rejected gracefully
-    dup, _ = services.buat_customer(sales, {"kode_klien": "CL-001", "nama_perusahaan": "PT Lain"})
+    dup, _ = services.buat_customer(staf1, {"kode_klien": "CL-001", "nama_perusahaan": "PT Lain"})
     assert dup is None
 
     # Only owner can delete
-    ok, _ = services.hapus_customer(sales, c.id)
+    ok, _ = services.hapus_customer(staf1, c.id)
     assert not ok
     ok, _ = services.hapus_customer(owner, c.id)
     assert ok
     assert services.daftar_customer() == []
 
 
-# --- 3. SALES QUOTATION & PPH 21 TESTS ---
+# --- 4. SALES QUOTATION & PPH 21 TESTS ---
 def test_sales_quotation_lifecycle_and_validation(erp_env):
-    pajak = services.login_user("pajak", "123")
-    sales = services.login_user("sales", "123")
+    staf2 = services.login_user("staf 2", "123")
+    staf1 = services.login_user("staf 1", "123")
 
-    # Sales cannot create quotation
+    # Staf 1 (sales) cannot create quotation
     sq_denied, _ = services.buat_penawaran(
-        sales,
+        staf1,
         {"no_penawaran": "SQ-001", "nama_klien": "PT A", "deskripsi_jasa": "CNC", "qty": 2, "harga_satuan": 1000},
     )
     assert sq_denied is None
 
     # Validation checks
     bad_qty, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {"no_penawaran": "SQ-BAD", "nama_klien": "PT A", "deskripsi_jasa": "CNC", "qty": 0, "harga_satuan": 1000},
     )
     assert bad_qty is None
 
     sq, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {
             "no_penawaran": "SQ-001",
             "nama_klien": "PT Industri Jaya",
@@ -196,24 +281,24 @@ def test_sales_quotation_lifecycle_and_validation(erp_env):
 
     # Duplicate prevented
     dup, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {"no_penawaran": "SQ-001", "nama_klien": "PT B", "deskripsi_jasa": "CNC", "qty": 1, "harga_satuan": 100},
     )
     assert dup is None
 
     # Cancel quotation works on Open
     sq2, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {"no_penawaran": "SQ-002", "nama_klien": "PT C", "deskripsi_jasa": "Las", "qty": 1, "harga_satuan": 500_000},
     )
-    ok, _ = services.batalkan_penawaran(pajak, sq2.id)
+    ok, _ = services.batalkan_penawaran(staf2, sq2.id)
     assert ok
-    ok2, _ = services.batalkan_penawaran(pajak, sq2.id)
+    ok2, _ = services.batalkan_penawaran(staf2, sq2.id)
     assert not ok2
 
 
 def test_pph21_crud_and_validation(erp_env):
-    pajak = services.login_user("pajak", "123")
+    staf2 = services.login_user("staf 2", "123")
     ppic = services.login_user("ppic", "123")
 
     denied, _ = services.buat_pph21(
@@ -223,31 +308,31 @@ def test_pph21_crud_and_validation(erp_env):
     assert denied is None
 
     bad_period, _ = services.buat_pph21(
-        pajak,
+        staf2,
         {"periode": "2026-13", "nama_penerima": "Budi", "kategori": "Karyawan Tetap", "penghasilan_bruto": 8_000_000, "potongan_pph21": 200_000},
     )
     assert bad_period is None
 
     rec, _ = services.buat_pph21(
-        pajak,
+        staf2,
         {"periode": "2026-12", "nama_penerima": "Budi Santoso", "kategori": "Karyawan Tetap", "penghasilan_bruto": 8_000_000, "potongan_pph21": 250_000},
     )
     assert rec is not None
 
-    ok, _ = services.hapus_pph21(pajak, rec.id)
+    ok, _ = services.hapus_pph21(staf2, rec.id)
     assert ok
 
 
-# --- 4. JOB ORDER, PAYMENT, SURAT JALAN & PPIC END-TO-END ---
+# --- 5. JOB ORDER, PAYMENT, SURAT JALAN & PPIC END-TO-END ---
 def test_sap_flow_end_to_end(erp_env):
     owner = services.login_user("owner", "123")
-    pajak = services.login_user("pajak", "123")
-    sales = services.login_user("sales", "123")
+    staf2 = services.login_user("staf 2", "123")
+    staf1 = services.login_user("staf 1", "123")
     ppic = services.login_user("ppic", "123")
 
     # 1) Create Quotation
     sq, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {
             "no_penawaran": "SQ/2026/001",
             "nama_klien": "PT Astra Komponen",
@@ -260,7 +345,7 @@ def test_sap_flow_end_to_end(erp_env):
 
     # 2) Convert to PO (with slash in PO number!)
     jo, msg = services.buat_job_order(
-        sales,
+        staf1,
         {
             "no_po": "PO/2026/001",
             "no_penawaran_asal": "SQ/2026/001",
@@ -284,7 +369,7 @@ def test_sap_flow_end_to_end(erp_env):
         assert sq_refreshed.status == "Converted to PO"
 
     jo_dup_sq, _ = services.buat_job_order(
-        sales,
+        staf1,
         {
             "no_po": "PO/2026/002",
             "no_penawaran_asal": "SQ/2026/001",
@@ -298,15 +383,15 @@ def test_sap_flow_end_to_end(erp_env):
     assert jo_dup_sq is None
 
     # 3) Payment: reject overpayment, accept pelunasan -> Lunas
-    over, _ = services.catat_pembayaran(sales, jo.id, 8_000_000)
+    over, _ = services.catat_pembayaran(staf1, jo.id, 8_000_000)
     assert over is None
-    paid, _ = services.catat_pembayaran(sales, jo.id, 7_000_000)
+    paid, _ = services.catat_pembayaran(staf1, jo.id, 7_000_000)
     assert paid is not None
     assert paid.dp_masuk == 10_000_000
     assert paid.status_bayar == "Lunas"
 
     # 4) PPIC updates stage and HPP (sales cannot update PPIC)
-    denied_ppic, _ = services.update_progress_ppic(sales, jo.id, "Produksi", 1_000_000)
+    denied_ppic, _ = services.update_progress_ppic(staf1, jo.id, "Produksi", 1_000_000)
     assert denied_ppic is None
 
     bad_stage, _ = services.update_progress_ppic(ppic, jo.id, "InvalidStage", 0)
@@ -320,34 +405,34 @@ def test_sap_flow_end_to_end(erp_env):
     assert upd.hpp_aktual == 2_500_000
 
     # 5) Surat Jalan partial + full -> auto Selesai
-    bad_sj, _ = services.proses_surat_jalan(sales, jo.id, 25)
+    bad_sj, _ = services.proses_surat_jalan(staf1, jo.id, 25)
     assert bad_sj is None
 
-    sj1, _ = services.proses_surat_jalan(sales, jo.id, 8)
+    sj1, _ = services.proses_surat_jalan(staf1, jo.id, 8)
     assert sj1.open_qty == 12
     assert sj1.stage_ppic == "Produksi"
 
-    sj2, _ = services.proses_surat_jalan(sales, jo.id, 12)
+    sj2, _ = services.proses_surat_jalan(staf1, jo.id, 12)
     assert sj2.open_qty == 0
     assert sj2.stage_ppic == "Selesai"
 
     # 6) Export Excel (owner only)
-    denied_xls, _ = services.export_laporan_excel(sales)
+    denied_xls, _ = services.export_laporan_excel(staf1)
     assert denied_xls is None
 
     xlsx_bytes, _ = services.export_laporan_excel(owner)
     assert xlsx_bytes is not None
     wb = load_workbook(io.BytesIO(xlsx_bytes))
-    assert wb.sheetnames == ["Laba Rugi Job Order", "Penawaran", "Pajak PPh 21", "Audit Log"]
+    assert wb.sheetnames == ["Laba Rugi Job Order", "Penawaran", "Pajak PPh 21", "Buku Kas", "Audit Log"]
     ws1 = wb["Laba Rugi Job Order"]
     assert ws1.cell(row=2, column=1).value == "PO/2026/001"
     assert ws1.cell(row=2, column=13).value == 7_500_000  # 10M - 2.5M HPP
 
 
-# --- 5. SAFE FILE UPLOAD & PATH TRAVERSAL PROTECTION ---
+# --- 6. SAFE FILE UPLOAD & PATH TRAVERSAL PROTECTION ---
 def test_upload_security_and_cleanup(erp_env):
     owner = services.login_user("owner", "123")
-    sales = services.login_user("sales", "123")
+    staf1 = services.login_user("staf 1", "123")
 
     fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
     fake_jpg = b"\xff\xd8\xff\xe0" + b"\x00" * 32
@@ -372,7 +457,7 @@ def test_upload_security_and_cleanup(erp_env):
 
     # Create PO linked to uploaded image, then owner deletes PO -> image cleaned up
     jo, _ = services.buat_job_order(
-        sales,
+        staf1,
         {
             "no_po": "PO/2026/99",
             "nama_klien": "PT Test",
@@ -385,7 +470,7 @@ def test_upload_security_and_cleanup(erp_env):
     )
     assert services.cari_gambar_kerja(jo) == fname2
 
-    ok_denied, _ = services.hapus_job_order(sales, jo.id)
+    ok_denied, _ = services.hapus_job_order(staf1, jo.id)
     assert not ok_denied
 
     ok_del, _ = services.hapus_job_order(owner, jo.id)
@@ -393,17 +478,28 @@ def test_upload_security_and_cleanup(erp_env):
     assert not (Path(models.UPLOAD_DIR) / fname2).exists()
 
 
-# --- 6. PDF GENERATION WITH UNICODE & LONG TEXT ---
-def test_pdf_generation_unicode_and_wrapping(erp_env):
-    pajak = services.login_user("pajak", "123")
-    sales = services.login_user("sales", "123")
+# --- 7. PDF GENERATION WITH COMPANY LETTERHEAD, LOGO & UNICODE ---
+def test_pdf_generation_with_logo_letterhead_and_unicode(erp_env):
+    owner = services.login_user("owner", "123")
+    staf2 = services.login_user("staf 2", "123")
+    staf1 = services.login_user("staf 1", "123")
+
+    services.update_company_profile(
+        owner,
+        {
+            "nama_perusahaan": models.DEFAULT_COMPANY_NAME,
+            "alamat": models.DEFAULT_COMPANY_ADDRESS,
+            "telepon": "021-8240-9999",
+            "rekening_bank": "Bank Mandiri 156-00-1234567-8 a.n. PT MANNA ENGINEERING TEKNIK INDONESIA",
+        },
+    )
 
     long_unicode_desc = (
         "Pembuatan Poros Presisi Ø85 × 450mm toleransi ±0.01mm suhu 20°C — "
         "Material SUS304 dengan finishing grinding halus untuk mesin produksi utama"
     )
     sq, _ = services.buat_penawaran(
-        pajak,
+        staf2,
         {
             "no_penawaran": "SQ-UNI-01",
             "nama_klien": "PT Presisi Nusantara",
@@ -413,7 +509,7 @@ def test_pdf_generation_unicode_and_wrapping(erp_env):
         },
     )
     jo, _ = services.buat_job_order(
-        sales,
+        staf1,
         {
             "no_po": "PO-UNI-01",
             "no_penawaran_asal": "SQ-UNI-01",
@@ -432,7 +528,115 @@ def test_pdf_generation_unicode_and_wrapping(erp_env):
 
     for blob in (sq_pdf, sj_pdf, inv_pdf):
         assert blob.startswith(b"%PDF-")
-        assert len(blob) > 500
+        # Embedded logo PNG makes the PDF substantially larger than text-only
+        assert len(blob) > 10_000
 
     with pytest.raises(ValueError):
         pdf_gen.generate_dokumen_pdf(jo, "UNKNOWN")
+
+
+# --- 8. KAS HARIAN (STAF 1) & AKUNTANSI GLOBAL (STAF 2 / OWNER) ---
+def test_kas_harian_and_akuntansi_global(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # PPIC blocked from recording cash transactions
+    denied_ppic, _ = services.buat_transaksi_kas(
+        ppic,
+        {"jenis": "Pengeluaran", "kategori": "Operasional Harian", "keterangan": "Beli kopi", "nominal": 50_000},
+    )
+    assert denied_ppic is None
+
+    # Staf 1 records daily cash income & expense -> status Pending
+    tx1, msg1 = services.buat_transaksi_kas(
+        staf1,
+        {
+            "tanggal": "2026-12-01",
+            "jenis": "Pemasukan",
+            "kategori": "Pembayaran Klien / DP",
+            "metode_bayar": "Tunai / Kas",
+            "keterangan": "Terima kas awal operasional & DP tunai",
+            "nominal": 5_000_000,
+        },
+    )
+    assert tx1 is not None, msg1
+    assert tx1.sumber == "Kas Harian"
+    assert tx1.status_verifikasi == "Pending"
+
+    tx2, msg2 = services.buat_transaksi_kas(
+        staf1,
+        {
+            "tanggal": "2026-12-02",
+            "jenis": "Pengeluaran",
+            "kategori": "Pembelian Bahan/Material",
+            "metode_bayar": "Tunai / Kas",
+            "keterangan": "Beli plat besi dan baut",
+            "nominal": 1_250_000,
+        },
+    )
+    assert tx2 is not None, msg2
+
+    # Staf 1 cannot verify own transactions or export global accounting Excel
+    v_denied, _ = services.verifikasi_transaksi_kas(staf1, tx1.id)
+    assert v_denied is None
+    xls_denied, _ = services.export_akuntansi_global_excel(staf1)
+    assert xls_denied is None
+
+    # Staf 2 (Akuntansi Global) verifies tx1 and adds a bank transfer expense (auto-verified)
+    tx1_verif, _ = services.verifikasi_transaksi_kas(staf2, tx1.id)
+    assert tx1_verif is not None
+    assert tx1_verif.status_verifikasi == "Terverifikasi"
+    assert tx1_verif.diverifikasi_oleh == "staf 2"
+
+    # Once verified, Staf 1 cannot delete tx1, but can still delete pending tx2 if desired
+    del_verif_denied, _ = services.hapus_transaksi_kas(staf1, tx1.id)
+    assert not del_verif_denied
+
+    tx3, _ = services.buat_transaksi_kas(
+        staf2,
+        {
+            "tanggal": "2026-12-03",
+            "jenis": "Pengeluaran",
+            "kategori": "Pajak & Administrasi",
+            "metode_bayar": "Transfer Bank",
+            "keterangan": "Setor PPN & administrasi bank",
+            "nominal": 750_000,
+        },
+    )
+    assert tx3 is not None
+    assert tx3.sumber == "Akuntansi Global"
+    assert tx3.status_verifikasi == "Terverifikasi"
+
+    # Verify running balance (latest first in daftar_transaksi_kas)
+    rows = services.daftar_transaksi_kas("2026-12")
+    assert len(rows) == 3
+    assert rows[0]["id"] == tx3.id
+    assert rows[0]["saldo_berjalan"] == 3_000_000.0  # 5,000,000 - 1,250,000 - 750,000
+    assert rows[1]["saldo_berjalan"] == 3_750_000.0
+    assert rows[2]["saldo_berjalan"] == 5_000_000.0
+
+    # Verify global summary
+    summary = services.ringkasan_akuntansi_global("2026-12")
+    assert summary["total_pemasukan"] == 5_000_000.0
+    assert summary["total_pengeluaran"] == 2_000_000.0
+    assert summary["saldo_bersih"] == 3_000_000.0
+    assert summary["saldo_tunai"] == 3_750_000.0
+    assert summary["saldo_bank"] == -750_000.0
+    assert summary["pending_verifikasi"] == 1  # tx2 masih Pending
+
+    # Export Excel Akuntansi Global (allowed for Staf 2)
+    xlsx_bytes, _ = services.export_akuntansi_global_excel(staf2, "2026-12")
+    assert xlsx_bytes is not None
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert wb.sheetnames == ["Ringkasan Keuangan", "Buku Kas & Jurnal", "Rekap Kategori", "Piutang & PO", "Pajak PPh 21"]
+
+    # Export PDF Buku Kas with PT Manna letterhead & logo
+    pdf_bytes = pdf_gen.generate_laporan_kas_pdf(rows, summary, judul="LAPORAN AKUNTANSI GLOBAL")
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 10_000
+
+    # Owner can delete verified entry
+    ok_owner_del, _ = services.hapus_transaksi_kas(owner, tx1.id)
+    assert ok_owner_del

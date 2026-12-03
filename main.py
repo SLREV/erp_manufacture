@@ -13,10 +13,14 @@ import services
 from models import (
     AuditLog,
     Customer,
+    DEFAULT_COMPANY_NAME,
     JobOrder,
     PajakPPh21,
     SalesQuotation,
     User,
+    VALID_KAS_JENIS,
+    VALID_KAS_KATEGORI,
+    VALID_KAS_METODE,
     VALID_PPH21_CATEGORIES,
     VALID_PPIC_STAGES,
     VALID_ROLES,
@@ -25,6 +29,16 @@ from models import (
 )
 
 init_database()
+
+
+# --- Endpoint Logo Perusahaan (untuk Halaman Login, Header & Preview Profil) ---
+@app.get("/company-logo")
+async def serve_company_logo():
+    profile = services.get_company_profile()
+    logo_path = models.resolve_company_logo_path(profile)
+    if not logo_path or not logo_path.is_file():
+        raise HTTPException(status_code=404, detail="Logo perusahaan tidak ditemukan")
+    return FileResponse(logo_path, headers={"Cache-Control": "no-cache"})
 
 
 # --- Endpoint Aman untuk Gambar Kerja (Wajib Login & Bebas Path Traversal) ---
@@ -104,10 +118,12 @@ def login_page():
         else:
             ui.notify("Username atau Password salah!", type="negative")
 
+    company = services.get_company_profile()
     with ui.column().classes("w-full min-h-screen items-center justify-center bg-slate-100 p-4"):
         with ui.card().classes("w-full max-w-sm p-8 shadow-xl rounded-2xl"):
-            ui.icon("precision_manufacturing", size="48px").classes("text-blue-600 self-center")
-            ui.label("MINI-ERP MANUFAKTUR").classes("text-xl font-bold text-center w-full mt-2")
+            ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
+            ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
+            ui.label("MINI-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
             ui.label("Sistem Job Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
             u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
             p_in = ui.input(
@@ -129,11 +145,12 @@ def main_app():
 
     user = dict(app.storage.user)
     role = user.get("role", "")
+    company = services.get_company_profile()
 
     with ui.header().classes("bg-slate-900 text-white items-center justify-between px-6"):
         with ui.row().classes("items-center gap-3"):
-            ui.icon("precision_manufacturing", size="26px").classes("text-blue-400")
-            ui.label("ERP JOB ORDER (SAP-FLOW)").classes("font-bold text-lg")
+            ui.image("/company-logo").classes("w-9 h-9 rounded-full bg-white p-0.5 object-contain")
+            ui.label(company.nama_perusahaan).classes("font-bold text-base")
         with ui.row().classes("items-center gap-3"):
             ui.badge(role.upper(), color="blue")
             ui.label(user.get("nama", user.get("username", ""))).classes("text-sm")
@@ -154,7 +171,9 @@ def main_app():
         "dashboard": ("owner", "sales", "pajak", "ppic"),
         "master_klien": ("owner", "sales", "pajak"),
         "pajak_penawaran": ("owner", "pajak"),
+        "akuntansi_global": ("owner", "pajak"),
         "sales_po": ("owner", "sales"),
+        "kas_harian": ("owner", "sales"),
         "ppic_schedule": ("owner", "ppic"),
         "owner_report": ("owner",),
     }
@@ -173,8 +192,12 @@ def main_app():
                 tampil_modul_klien(user, render_page)
             elif page_name == "pajak_penawaran":
                 tampil_modul_pajak(user, render_page)
+            elif page_name == "akuntansi_global":
+                tampil_modul_akuntansi_global(user, render_page)
             elif page_name == "sales_po":
                 tampil_modul_sales(user, render_page)
+            elif page_name == "kas_harian":
+                tampil_modul_kas_harian(user, render_page)
             elif page_name == "ppic_schedule":
                 tampil_modul_ppic(user, render_page)
             elif page_name == "owner_report":
@@ -199,11 +222,21 @@ def main_app():
                 icon="request_quote",
                 on_click=lambda: render_page("pajak_penawaran"),
             ).props("flat align=left").classes("w-full")
+            ui.button(
+                "Akuntansi Global",
+                icon="account_balance",
+                on_click=lambda: render_page("akuntansi_global"),
+            ).props("flat align=left").classes("w-full")
         if role in ("owner", "sales"):
             ui.button(
                 "PO Masuk & Surat Jalan",
                 icon="local_shipping",
                 on_click=lambda: render_page("sales_po"),
+            ).props("flat align=left").classes("w-full")
+            ui.button(
+                "Kas Harian",
+                icon="account_balance_wallet",
+                on_click=lambda: render_page("kas_harian"),
             ).props("flat align=left").classes("w-full")
         if role in ("owner", "ppic"):
             ui.button(
@@ -794,6 +827,346 @@ def tampil_modul_sales(user: dict, refresh_fn):
                     ui.button("Invoice", icon="receipt", on_click=cetak_inv).props("size=sm color=green")
 
 
+# --- 4B. MODUL KAS HARIAN (STAF 1 / SALES & OWNER) ---
+def tampil_modul_kas_harian(user: dict, refresh_fn):
+    summary = services.ringkasan_akuntansi_global()
+    tx_list = services.daftar_transaksi_kas()
+
+    with ui.row().classes("w-full justify-between items-center mb-4 flex-wrap gap-2"):
+        with ui.column().classes("gap-0"):
+            ui.label("Manajemen Akuntansi — Kas Harian (Staf 1)").classes("text-xl font-bold")
+            ui.label("Pencatatan pemasukan dan pengeluaran uang kas harian; otomatis tersinkron ke Akuntansi Global (Staf 2).").classes("text-xs text-gray-500")
+
+        def cetak_pdf_kas():
+            pdf_bytes = pdf_gen.generate_laporan_kas_pdf(tx_list, summary, judul="BUKU KAS HARIAN")
+            ui.download(pdf_bytes, f"Buku_Kas_Harian_{date.today().strftime('%Y%m%d')}.pdf")
+
+        ui.button("Cetak PDF Buku Kas", icon="picture_as_pdf", on_click=cetak_pdf_kas).props("color=primary size=sm")
+
+    # KPI Kas Harian
+    with ui.row().classes("w-full gap-4 mb-4 flex-wrap"):
+        with ui.card().classes("p-4 w-56 border-l-4 border-emerald-600"):
+            ui.label("Pemasukan Hari Ini").classes("text-xs text-gray-500")
+            ui.label(f"Rp {summary['pemasukan_hari_ini']:,.0f}").classes("text-xl font-bold text-emerald-700")
+        with ui.card().classes("p-4 w-56 border-l-4 border-rose-600"):
+            ui.label("Pengeluaran Hari Ini").classes("text-xs text-gray-500")
+            ui.label(f"Rp {summary['pengeluaran_hari_ini']:,.0f}").classes("text-xl font-bold text-rose-700")
+        with ui.card().classes("p-4 w-60 border-l-4 border-blue-600"):
+            ui.label("Saldo Kas Berjalan").classes("text-xs text-gray-500")
+            saldo_cls = "text-blue-700" if summary["saldo_bersih"] >= 0 else "text-rose-700"
+            ui.label(f"Rp {summary['saldo_bersih']:,.0f}").classes(f"text-xl font-bold {saldo_cls}")
+        with ui.card().classes("p-4 w-56 border-l-4 border-amber-500"):
+            ui.label("Menunggu Verifikasi Staf 2").classes("text-xs text-gray-500")
+            ui.label(f"{summary['pending_verifikasi']} Transaksi").classes("text-xl font-bold")
+
+    with Session(models.engine) as session:
+        po_numbers = [p.no_po for p in session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()]
+
+    # Form Input Kas Harian
+    with ui.expansion("Catat Pemasukan / Pengeluaran Kas Harian", icon="add_card", value=True).classes("w-full bg-white shadow mb-4"):
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            tgl_in = ui.input("Tanggal (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
+            jenis_sel = ui.select(list(VALID_KAS_JENIS), value="Pengeluaran", label="Jenis Transaksi").classes("w-44").props("outlined dense")
+            kat_sel = ui.select(list(VALID_KAS_KATEGORI), value="Operasional Harian", label="Kategori").classes("w-60").props("outlined dense")
+            metode_sel = ui.select(list(VALID_KAS_METODE), value="Tunai / Kas", label="Metode Bayar").classes("w-44").props("outlined dense")
+            nom_in = ui.number("Nominal (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+        with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+            ket_in = ui.input("Keterangan Transaksi (mis. Beli bahan baku, ongkir, terima uang muka tunai)").classes("flex-1 min-w-[260px]").props("outlined dense")
+            ref_po_in = ui.select(options=po_numbers, label="Ref. No. PO (Opsional)", clearable=True).classes("w-56").props("outlined dense") if po_numbers else ui.input("Ref. No. PO (Opsional)").classes("w-56").props("outlined dense")
+
+        def simpan_kas():
+            tx, msg = services.buat_transaksi_kas(
+                user,
+                {
+                    "tanggal": tgl_in.value or "",
+                    "jenis": jenis_sel.value or "",
+                    "kategori": kat_sel.value or "",
+                    "metode_bayar": metode_sel.value or "Tunai / Kas",
+                    "nominal": nom_in.value,
+                    "keterangan": ket_in.value or "",
+                    "referensi_po": ref_po_in.value or "",
+                    "sumber": "Kas Harian",
+                },
+            )
+            ui.notify(msg, type="positive" if tx else "negative")
+            if tx:
+                refresh_fn("kas_harian")
+
+        ui.button("Simpan Transaksi Kas", icon="save", on_click=simpan_kas).classes("mt-3 bg-blue-600 text-white")
+
+    cols = [
+        {"name": "tanggal_str", "label": "Tanggal", "field": "tanggal_str", "sortable": True, "align": "center"},
+        {"name": "jenis", "label": "Jenis", "field": "jenis", "sortable": True, "align": "center"},
+        {"name": "kategori", "label": "Kategori", "field": "kategori", "sortable": True, "align": "left"},
+        {"name": "metode_bayar", "label": "Metode", "field": "metode_bayar", "align": "center"},
+        {"name": "keterangan", "label": "Keterangan", "field": "keterangan", "align": "left"},
+        {"name": "pemasukan", "label": "Pemasukan", "field": "pemasukan", "align": "right"},
+        {"name": "pengeluaran", "label": "Pengeluaran", "field": "pengeluaran", "align": "right"},
+        {"name": "saldo_berjalan", "label": "Saldo", "field": "saldo_berjalan", "align": "right"},
+        {"name": "status_verifikasi", "label": "Verifikasi", "field": "status_verifikasi", "align": "center"},
+    ]
+    rows = [
+        {
+            "id": t["id"],
+            "tanggal_str": t["tanggal_str"],
+            "jenis": t["jenis"],
+            "kategori": t["kategori"],
+            "metode_bayar": t["metode_bayar"],
+            "keterangan": t["keterangan"] + (f" [PO: {t['referensi_po']}]" if t["referensi_po"] != "-" else ""),
+            "pemasukan": f"Rp {t['pemasukan']:,.0f}" if t["pemasukan"] else "-",
+            "pengeluaran": f"Rp {t['pengeluaran']:,.0f}" if t["pengeluaran"] else "-",
+            "saldo_berjalan": f"Rp {t['saldo_berjalan']:,.0f}",
+            "status_verifikasi": t["status_verifikasi"],
+        }
+        for t in tx_list
+    ]
+    search_kas = ui.input("Cari transaksi kas (keterangan / kategori / jenis)...").classes("w-80 mb-2").props("outlined dense clearable")
+    tbl_kas = ui.table(columns=cols, rows=rows, row_key="id", pagination=15).classes("w-full mb-4")
+    search_kas.bind_value_to(tbl_kas, "filter")
+
+    deletable = [
+        t for t in tx_list
+        if user.get("role") == "owner"
+        or (t["status_verifikasi"] == "Pending" and t["dicatat_oleh"] == user.get("username"))
+    ]
+    if deletable:
+        ui.label("Kelola Transaksi Pending (Belum Diverifikasi Staf 2)").classes("font-bold mt-2 mb-2 text-sm text-gray-700")
+        for t in deletable[:15]:
+            with ui.row().classes("items-center gap-2 mb-1"):
+                ui.label(
+                    f"[{t['tanggal_str']}] {t['jenis']} Rp {t['nominal']:,.0f} - {t['keterangan']} ({t['status_verifikasi']})"
+                ).classes("text-xs")
+
+                def hapus_tx(tx_id=t["id"]):
+                    ok, msg = services.hapus_transaksi_kas(user, tx_id)
+                    ui.notify(msg, type="positive" if ok else "negative")
+                    if ok:
+                        refresh_fn("kas_harian")
+
+                ui.button("Hapus", icon="delete", color="red", on_click=hapus_tx).props("size=xs flat")
+
+
+# --- 4C. MODUL AKUNTANSI GLOBAL (STAF 2 / ADMIN 2 & OWNER) ---
+def tampil_modul_akuntansi_global(user: dict, refresh_fn):
+    periode_state = {"value": "Semua"}
+
+    ui.label("Manajemen Akuntansi Global (Admin / Staf 2)").classes("text-xl font-bold")
+    ui.label("Konsolidasi seluruh Kas Harian Staf 1, Jurnal Global, Piutang PO, HPP Produksi, dan Pajak PPh 21.").classes("text-xs text-gray-500 mb-4")
+
+    # Ambil daftar periode tersedia dari transaksi & PO
+    all_tx_raw = services.daftar_transaksi_kas()
+    available_periods = sorted({t["periode"] for t in all_tx_raw} | {date.today().strftime("%Y-%m")}, reverse=True)
+    period_options = ["Semua"] + available_periods
+
+    body_container = ui.column().classes("w-full")
+
+    def render_body():
+        body_container.clear()
+        cur_periode = periode_state["value"]
+        filter_arg = None if cur_periode == "Semua" else cur_periode
+        summary = services.ringkasan_akuntansi_global(filter_arg)
+        tx_list = services.daftar_transaksi_kas(filter_arg)
+
+        with body_container:
+            # Toolbar Periode & Export
+            with ui.row().classes("w-full justify-between items-center mb-4 flex-wrap gap-2"):
+                ui.select(
+                    options=period_options,
+                    value=cur_periode,
+                    label="Filter Periode Akuntansi",
+                    on_change=lambda e: (periode_state.update({"value": e.value or "Semua"}), render_body()),
+                ).classes("w-56").props("outlined dense")
+
+                with ui.row().classes("gap-2 flex-wrap"):
+                    def dl_excel_global():
+                        xlsx_bytes, msg = services.export_akuntansi_global_excel(user, filter_arg)
+                        if xlsx_bytes:
+                            fname_p = (filter_arg or "Semua").replace("-", "")
+                            ui.download(xlsx_bytes, f"Akuntansi_Global_{fname_p}.xlsx")
+                            ui.notify(msg, type="positive")
+                        else:
+                            ui.notify(msg, type="negative")
+
+                    def dl_pdf_global():
+                        pdf_bytes = pdf_gen.generate_laporan_kas_pdf(tx_list, summary, judul="LAPORAN AKUNTANSI GLOBAL")
+                        fname_p = (filter_arg or "Semua").replace("-", "")
+                        ui.download(pdf_bytes, f"Akuntansi_Global_{fname_p}.pdf")
+
+                    ui.button("Export Excel (.xlsx)", icon="download", on_click=dl_excel_global).props("color=green size=sm")
+                    ui.button("Cetak PDF Laporan", icon="picture_as_pdf", on_click=dl_pdf_global).props("color=primary size=sm")
+
+            # KPI Ringkasan Arus Kas & Keuangan Global
+            with ui.row().classes("w-full gap-3 mb-4 flex-wrap"):
+                with ui.card().classes("p-3 w-52 border-l-4 border-emerald-600"):
+                    ui.label("Total Pemasukan Kas/Bank").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {summary['total_pemasukan']:,.0f}").classes("text-lg font-bold text-emerald-700")
+                with ui.card().classes("p-3 w-52 border-l-4 border-rose-600"):
+                    ui.label("Total Pengeluaran Kas/Bank").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {summary['total_pengeluaran']:,.0f}").classes("text-lg font-bold text-rose-700")
+                with ui.card().classes("p-3 w-56 border-l-4 border-blue-700"):
+                    ui.label("Saldo Bersih (Tunai + Bank)").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {summary['saldo_bersih']:,.0f}").classes("text-lg font-bold text-blue-700")
+                    ui.label(f"Tunai: Rp {summary['saldo_tunai']:,.0f} | Bank: Rp {summary['saldo_bank']:,.0f}").classes("text-[11px] text-gray-500")
+                with ui.card().classes("p-3 w-52 border-l-4 border-indigo-600"):
+                    ui.label("Omzet PO / Piutang (AR)").classes("text-xs text-gray-500")
+                    ui.label(f"Rp {summary['total_omzet_po']:,.0f}").classes("text-lg font-bold")
+                    ui.label(f"Piutang: Rp {summary['total_piutang_po']:,.0f}").classes("text-[11px] text-amber-700 font-semibold")
+                with ui.card().classes("p-3 w-52 border-l-4 border-amber-500"):
+                    ui.label("HPP Aktual & PPh 21").classes("text-xs text-gray-500")
+                    ui.label(f"HPP: Rp {summary['total_hpp_aktual']:,.0f}").classes("text-sm font-bold")
+                    ui.label(f"PPh 21: Rp {summary['total_pph21']:,.0f}").classes("text-xs text-gray-600")
+
+            with ui.tabs().classes("w-full") as tabs:
+                tab_jurnal = ui.tab(f"Buku Kas & Verifikasi ({summary['pending_verifikasi']} Pending)", icon="fact_check")
+                tab_rekap = ui.tab("Rekap Kategori & Piutang PO", icon="pie_chart")
+
+            with ui.tab_panels(tabs, value=tab_jurnal).classes("w-full bg-transparent"):
+                # --- TAB 1: JURNAL GLOBAL & VERIFIKASI KAS STAF 1 ---
+                with ui.tab_panel(tab_jurnal).classes("p-0 pt-4"):
+                    with Session(models.engine) as session:
+                        po_numbers = [p.no_po for p in session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()]
+
+                    with ui.expansion("Input Transaksi Akuntansi / Jurnal Global (Otomatis Terverifikasi)", icon="post_add").classes("w-full bg-white shadow mb-4"):
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            tgl_g = ui.input("Tanggal (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
+                            jenis_g = ui.select(list(VALID_KAS_JENIS), value="Pengeluaran", label="Jenis").classes("w-40").props("outlined dense")
+                            kat_g = ui.select(list(VALID_KAS_KATEGORI), value="Pajak & Administrasi", label="Kategori").classes("w-60").props("outlined dense")
+                            met_g = ui.select(list(VALID_KAS_METODE), value="Transfer Bank", label="Metode").classes("w-44").props("outlined dense")
+                            nom_g = ui.number("Nominal (Rp)", value=0, min=0).classes("w-48").props("outlined dense")
+                        with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                            ket_g = ui.input("Keterangan Jurnal Global (mis. Setor pajak, transfer gaji, bayar supplier)").classes("flex-1 min-w-[260px]").props("outlined dense")
+                            ref_g = ui.select(options=po_numbers, label="Ref. No. PO (Opsional)", clearable=True).classes("w-56").props("outlined dense") if po_numbers else ui.input("Ref. No. PO (Opsional)").classes("w-56").props("outlined dense")
+
+                        def simpan_jurnal_global():
+                            tx, msg = services.buat_transaksi_kas(
+                                user,
+                                {
+                                    "tanggal": tgl_g.value or "",
+                                    "jenis": jenis_g.value or "",
+                                    "kategori": kat_g.value or "",
+                                    "metode_bayar": met_g.value or "Transfer Bank",
+                                    "nominal": nom_g.value,
+                                    "keterangan": ket_g.value or "",
+                                    "referensi_po": ref_g.value or "",
+                                    "sumber": "Akuntansi Global",
+                                },
+                            )
+                            ui.notify(msg, type="positive" if tx else "negative")
+                            if tx:
+                                refresh_fn("akuntansi_global")
+
+                        ui.button("Simpan Jurnal Global", icon="save", on_click=simpan_jurnal_global).classes("mt-3 bg-blue-600 text-white")
+
+                    # Antrean Verifikasi Kas Harian dari Staf 1
+                    pending_rows = [t for t in tx_list if t["status_verifikasi"] == "Pending"]
+                    if pending_rows:
+                        with ui.card().classes("w-full p-4 mb-4 bg-amber-50 border border-amber-200"):
+                            ui.label(f"Antrean Verifikasi Kas Harian ({len(pending_rows)} transaksi)").classes("font-bold text-amber-900 mb-2")
+                            for t in pending_rows:
+                                with ui.row().classes("w-full justify-between items-center border-b border-amber-200 py-1.5 flex-wrap gap-2"):
+                                    ui.label(
+                                        f"[{t['tanggal_str']}] ({t['dicatat_oleh']}) {t['jenis']} Rp {t['nominal']:,.0f} | "
+                                        f"{t['kategori']} ({t['metode_bayar']}) — {t['keterangan']}"
+                                    ).classes("text-xs text-slate-800")
+                                    with ui.row().classes("gap-1"):
+                                        def do_verify(tx_id=t["id"]):
+                                            res, msg = services.verifikasi_transaksi_kas(user, tx_id)
+                                            ui.notify(msg, type="positive" if res else "negative")
+                                            if res:
+                                                render_body()
+
+                                        def do_del_pending(tx_id=t["id"]):
+                                            ok, msg = services.hapus_transaksi_kas(user, tx_id)
+                                            ui.notify(msg, type="positive" if ok else "negative")
+                                            if ok:
+                                                render_body()
+
+                                        ui.button("Verifikasi", icon="check_circle", color="green", on_click=do_verify).props("size=xs")
+                                        ui.button("Hapus", icon="delete", color="red", on_click=do_del_pending).props("size=xs flat")
+
+                    cols = [
+                        {"name": "tanggal_str", "label": "Tanggal", "field": "tanggal_str", "sortable": True, "align": "center"},
+                        {"name": "sumber", "label": "Sumber", "field": "sumber", "sortable": True, "align": "center"},
+                        {"name": "kategori", "label": "Kategori", "field": "kategori", "sortable": True, "align": "left"},
+                        {"name": "metode_bayar", "label": "Metode", "field": "metode_bayar", "align": "center"},
+                        {"name": "keterangan", "label": "Keterangan", "field": "keterangan", "align": "left"},
+                        {"name": "pemasukan", "label": "Pemasukan", "field": "pemasukan", "align": "right"},
+                        {"name": "pengeluaran", "label": "Pengeluaran", "field": "pengeluaran", "align": "right"},
+                        {"name": "saldo_berjalan", "label": "Saldo", "field": "saldo_berjalan", "align": "right"},
+                        {"name": "dicatat_oleh", "label": "Pencatat", "field": "dicatat_oleh", "align": "center"},
+                        {"name": "status_verifikasi", "label": "Status", "field": "status_verifikasi", "align": "center"},
+                    ]
+                    rows = [
+                        {
+                            "id": t["id"],
+                            "tanggal_str": t["tanggal_str"],
+                            "sumber": t["sumber"],
+                            "kategori": t["kategori"],
+                            "metode_bayar": t["metode_bayar"],
+                            "keterangan": t["keterangan"],
+                            "pemasukan": f"Rp {t['pemasukan']:,.0f}" if t["pemasukan"] else "-",
+                            "pengeluaran": f"Rp {t['pengeluaran']:,.0f}" if t["pengeluaran"] else "-",
+                            "saldo_berjalan": f"Rp {t['saldo_berjalan']:,.0f}",
+                            "dicatat_oleh": t["dicatat_oleh"],
+                            "status_verifikasi": t["status_verifikasi"],
+                        }
+                        for t in tx_list
+                    ]
+                    search_g = ui.input("Cari Buku Kas Global...").classes("w-80 mb-2").props("outlined dense clearable")
+                    tbl_g = ui.table(columns=cols, rows=rows, row_key="id", pagination=15).classes("w-full")
+                    search_g.bind_value_to(tbl_g, "filter")
+
+                # --- TAB 2: REKAP PER KATEGORI & MONITORING PIUTANG PO ---
+                with ui.tab_panel(tab_rekap).classes("p-0 pt-4"):
+                    ui.label("Rekap Pemasukan & Pengeluaran per Kategori").classes("font-bold mb-2")
+                    kat_cols = [
+                        {"name": "kategori", "label": "Kategori", "field": "kategori", "sortable": True, "align": "left"},
+                        {"name": "pemasukan", "label": "Total Pemasukan", "field": "pemasukan", "align": "right"},
+                        {"name": "pengeluaran", "label": "Total Pengeluaran", "field": "pengeluaran", "align": "right"},
+                        {"name": "netto", "label": "Selisih Netto", "field": "netto", "align": "right"},
+                    ]
+                    kat_rows = [
+                        {
+                            "kategori": k["kategori"],
+                            "pemasukan": f"Rp {k['pemasukan']:,.0f}",
+                            "pengeluaran": f"Rp {k['pengeluaran']:,.0f}",
+                            "netto": f"Rp {k['netto']:,.0f}",
+                        }
+                        for k in summary["rekap_kategori"]
+                    ]
+                    ui.table(columns=kat_cols, rows=kat_rows, row_key="kategori").classes("w-full mb-6")
+
+                    ui.label("Monitoring Piutang Job Order (Belum Lunas)").classes("font-bold mb-2")
+                    with Session(models.engine) as session:
+                        po_all = session.exec(select(JobOrder).order_by(JobOrder.deadline.asc())).all()
+                    if filter_arg:
+                        po_all = [p for p in po_all if p.tanggal_po.strftime("%Y-%m") == filter_arg]
+                    unpaid = [p for p in po_all if (p.total_nilai_po - p.dp_masuk) > 0]
+
+                    ar_cols = [
+                        {"name": "no_po", "label": "No. PO", "field": "no_po", "sortable": True, "align": "left"},
+                        {"name": "nama_klien", "label": "Klien", "field": "nama_klien", "sortable": True, "align": "left"},
+                        {"name": "status_bayar", "label": "Status", "field": "status_bayar", "align": "center"},
+                        {"name": "total", "label": "Nilai PO", "field": "total", "align": "right"},
+                        {"name": "terbayar", "label": "Terbayar", "field": "terbayar", "align": "right"},
+                        {"name": "sisa", "label": "Sisa Piutang", "field": "sisa", "align": "right"},
+                    ]
+                    ar_rows = [
+                        {
+                            "no_po": p.no_po,
+                            "nama_klien": p.nama_klien,
+                            "status_bayar": p.status_bayar,
+                            "total": f"Rp {p.total_nilai_po:,.0f}",
+                            "terbayar": f"Rp {p.dp_masuk:,.0f}",
+                            "sisa": f"Rp {(p.total_nilai_po - p.dp_masuk):,.0f}",
+                        }
+                        for p in unpaid
+                    ]
+                    ui.table(columns=ar_cols, rows=ar_rows, row_key="no_po", pagination=10).classes("w-full")
+
+    render_body()
+
+
 # --- 5. MODUL PPIC (TANPA HARGA JUAL + BISA LIHAT GAMBAR KERJA) ---
 def tampil_modul_ppic(user: dict, refresh_fn):
     ui.label("Jadwal Produksi & Engineering (PPIC)").classes("text-xl font-bold mb-2")
@@ -945,6 +1318,62 @@ def tampil_modul_owner(user: dict, refresh_fn):
 
                 ui.button("Hapus PO", icon="delete", color="red", on_click=confirm_delete_po).props("size=xs flat")
 
+    # Profil Perusahaan & Kop Surat PDF
+    company = services.get_company_profile()
+    with ui.expansion("Profil Perusahaan & Logo Kop Surat PDF", icon="business").classes("w-full bg-white shadow mt-6"):
+        with ui.row().classes("w-full items-start gap-6 flex-wrap"):
+            with ui.column().classes("items-center gap-2"):
+                ui.image("/company-logo").classes("w-24 h-24 rounded-lg border p-1 object-contain bg-slate-50")
+
+                async def handle_logo_upload(e):
+                    if hasattr(e, "file"):
+                        orig_name = e.file.name
+                        raw_bytes = await e.file.read()
+                    else:
+                        orig_name = e.name
+                        raw_bytes = e.content.read()
+                    saved, msg = services.simpan_logo_perusahaan(user, orig_name or "", raw_bytes)
+                    ui.notify(msg, type="positive" if saved else "negative")
+                    if saved:
+                        refresh_fn("owner_report")
+
+                ui.upload(
+                    label="Ganti Logo (PNG/JPG)",
+                    on_upload=handle_logo_upload,
+                    auto_upload=True,
+                    max_file_size=services.MAX_UPLOAD_BYTES,
+                ).props('accept=".jpg,.jpeg,.png" flat bordered').classes("w-60")
+
+            with ui.column().classes("flex-1 min-w-[280px] gap-2"):
+                comp_nama = ui.input("Nama Perusahaan", value=company.nama_perusahaan).classes("w-full").props("outlined dense")
+                comp_alamat = ui.textarea("Alamat Lengkap (Kop Surat PDF)", value=company.alamat).classes("w-full").props("outlined dense rows=2")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    comp_telp = ui.input("Telepon", value=company.telepon).classes("w-48").props("outlined dense")
+                    comp_email = ui.input("Email", value=company.email).classes("w-56").props("outlined dense")
+                    comp_npwp = ui.input("NPWP Perusahaan", value=company.npwp).classes("w-56").props("outlined dense")
+                comp_bank = ui.input(
+                    "Info Rekening Bank (tampil di Invoice PDF)",
+                    value=company.rekening_bank,
+                ).classes("w-full").props("outlined dense")
+
+                def simpan_profil():
+                    updated, msg = services.update_company_profile(
+                        user,
+                        {
+                            "nama_perusahaan": comp_nama.value or "",
+                            "alamat": comp_alamat.value or "",
+                            "telepon": comp_telp.value or "",
+                            "email": comp_email.value or "",
+                            "npwp": comp_npwp.value or "",
+                            "rekening_bank": comp_bank.value or "",
+                        },
+                    )
+                    ui.notify(msg, type="positive" if updated else "negative")
+                    if updated:
+                        refresh_fn("owner_report")
+
+                ui.button("Simpan Profil Perusahaan", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
+
     # Manajemen Pengguna
     with ui.expansion("Manajemen Pengguna (Tambah Staf)", icon="group_add").classes("w-full bg-white shadow mt-6"):
         with ui.row().classes("w-full gap-2 flex-wrap"):
@@ -1002,7 +1431,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     ui.run(
         host=os.environ.get("ERP_HOST", "0.0.0.0"),
         port=int(os.environ.get("ERP_PORT", "8080")),
-        title="Mini-ERP Manufaktur",
+        title=f"Mini-ERP | {DEFAULT_COMPANY_NAME}",
         storage_secret=get_storage_secret(),
         reload=False,
         show=os.environ.get("ERP_OPEN_BROWSER", "0") == "1",

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -9,7 +10,16 @@ from typing import Optional
 from sqlalchemy import event, text
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
-# --- Konfigurasi Direktori Data (Lintas Platform) ---
+# --- Identitas Default Perusahaan ---
+DEFAULT_COMPANY_NAME = "PT MANNA ENGINEERING TEKNIK INDONESIA"
+DEFAULT_COMPANY_ADDRESS = (
+    "JL. GALAXI RAYA, RUKO TAMAN GALAXI BLOK B 289 B, JAKASETIA, "
+    "RT.003/RW.010, BEKASI SELATAN, KOTA BEKASI, JAWA BARAT 17147"
+)
+DEFAULT_LOGO_ASSET = "logo_manna.png"
+
+
+# --- Konfigurasi Direktori Data (Lintas Platform & Ramah PyInstaller) ---
 # Default: C:/DataERP di Windows (aman saat .exe di-update), ./data di Linux/macOS.
 # Dapat ditimpa melalui environment variable ERP_DATA_DIR.
 def resolve_data_dir() -> Path:
@@ -19,6 +29,12 @@ def resolve_data_dir() -> Path:
     if os.name == "nt":
         return Path("C:/DataERP")
     return (Path(__file__).resolve().parent / "data").resolve()
+
+
+def resolve_asset_path(filename: str) -> Path:
+    """Resolve file asset baik saat dijalankan via Python maupun dibundel PyInstaller (.exe)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return (base / "assets" / filename).resolve()
 
 
 DATA_DIR = resolve_data_dir()
@@ -77,6 +93,20 @@ VALID_PPIC_STAGES = ("Antrean", "Engineering", "Produksi", "QC", "Selesai")
 VALID_SQ_STATUSES = ("Open", "Converted to PO", "Canceled")
 VALID_PAYMENT_STATUSES = ("Belum DP", "DP Masuk", "Lunas")
 VALID_PPH21_CATEGORIES = ("Karyawan Tetap", "Tenaga Ahli/Borongan")
+VALID_KAS_JENIS = ("Pemasukan", "Pengeluaran")
+VALID_KAS_METODE = ("Tunai / Kas", "Transfer Bank")
+VALID_KAS_STATUS = ("Pending", "Terverifikasi")
+VALID_KAS_KATEGORI = (
+    "Pembayaran Klien / DP",
+    "Operasional Harian",
+    "Pembelian Bahan/Material",
+    "Transportasi & Pengiriman",
+    "Gaji & Upah",
+    "Utilitas (Listrik/Air/Internet)",
+    "Pajak & Administrasi",
+    "Perawatan Mesin/Alat",
+    "Lain-lain",
+)
 
 # --- Keamanan Password (PBKDF2-HMAC-SHA256 + Backward Compatibility SHA-256) ---
 _PBKDF2_PREFIX = "pbkdf2_sha256"
@@ -142,7 +172,19 @@ class User(SQLModel, table=True):
     role: str  # 'owner', 'sales', 'pajak', 'ppic'
 
 
-# --- 2. Master Business Partner (Klien) ---
+# --- 2. Profil Perusahaan (Kop Surat PDF & Identitas UI) ---
+class CompanyProfile(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    nama_perusahaan: str = DEFAULT_COMPANY_NAME
+    alamat: str = DEFAULT_COMPANY_ADDRESS
+    telepon: str = ""
+    email: str = ""
+    npwp: str = ""
+    rekening_bank: str = ""
+    logo_filename: str = ""  # Jika kosong, otomatis memakai assets/logo_manna.png
+
+
+# --- 3. Master Business Partner (Klien) ---
 class Customer(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     kode_klien: str = Field(unique=True, index=True)
@@ -152,7 +194,7 @@ class Customer(SQLModel, table=True):
     telepon: str = ""
 
 
-# --- 3. Modul Penawaran & Pajak Barang (Staf 2) ---
+# --- 4. Modul Penawaran & Pajak Barang (Staf 2) ---
 class SalesQuotation(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     no_penawaran: str = Field(unique=True, index=True)
@@ -167,7 +209,7 @@ class SalesQuotation(SQLModel, table=True):
     status: str = "Open"  # 'Open', 'Converted to PO', 'Canceled'
 
 
-# --- 4. Modul Utama PO Masuk & Schedule PPIC (Staf 1 & Staf 3) ---
+# --- 5. Modul Utama PO Masuk & Schedule PPIC (Staf 1 & Staf 3) ---
 class JobOrder(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     no_po: str = Field(unique=True, index=True)
@@ -188,7 +230,7 @@ class JobOrder(SQLModel, table=True):
     gambar_kerja: str = ""          # Nama file gambar kerja tersanitasi di UPLOAD_DIR
 
 
-# --- 5. Modul Pajak PPh 21 (Staf 2) ---
+# --- 6. Modul Pajak PPh 21 (Staf 2) ---
 class PajakPPh21(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     periode: str  # Contoh: "2026-12"
@@ -198,7 +240,23 @@ class PajakPPh21(SQLModel, table=True):
     potongan_pph21: float
 
 
-# --- 6. Audit Trail (Catatan Aktivitas) ---
+# --- 7. Pencatatan Kas Harian (Staf 1) & Akuntansi Global (Staf 2 / Owner) ---
+class TransaksiKas(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tanggal: date = Field(default_factory=date.today, index=True)
+    jenis: str  # 'Pemasukan' atau 'Pengeluaran'
+    kategori: str
+    keterangan: str
+    nominal: float
+    metode_bayar: str = "Tunai / Kas"  # 'Tunai / Kas' atau 'Transfer Bank'
+    referensi_po: str = ""
+    sumber: str = "Kas Harian"         # 'Kas Harian' atau 'Akuntansi Global'
+    dicatat_oleh: str = ""
+    status_verifikasi: str = "Pending"  # 'Pending' atau 'Terverifikasi'
+    diverifikasi_oleh: str = ""
+
+
+# --- 8. Audit Trail (Catatan Aktivitas) ---
 class AuditLog(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     waktu: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -207,12 +265,44 @@ class AuditLog(SQLModel, table=True):
     aktivitas: str
 
 
+def resolve_company_logo_path(profile: Optional[CompanyProfile] = None) -> Optional[Path]:
+    """Kembalikan path logo perusahaan: prioritas logo custom di UPLOAD_DIR, fallback ke assets/logo_manna.png."""
+    if profile and profile.logo_filename:
+        upload_root = Path(UPLOAD_DIR).resolve()
+        custom = (upload_root / os.path.basename(profile.logo_filename)).resolve()
+        if custom.is_relative_to(upload_root) and custom.is_file():
+            return custom
+
+    bundled = resolve_asset_path(DEFAULT_LOGO_ASSET)
+    if bundled.is_file():
+        return bundled
+    return None
+
+
 def _migrate_schema(target_engine) -> None:
     """Migrasi ringan dan aman untuk database lama agar kolom baru otomatis ditambahkan."""
     with target_engine.begin() as conn:
         cols = [row[1] for row in conn.execute(text("PRAGMA table_info(joborder)")).fetchall()]
         if cols and "gambar_kerja" not in cols:
             conn.execute(text("ALTER TABLE joborder ADD COLUMN gambar_kerja VARCHAR DEFAULT ''"))
+
+
+def _migrate_default_usernames(session: Session) -> None:
+    """Migrasi otomatis username bawaan lama ('sales' -> 'staf 1', 'pajak' -> 'staf 2') bila belum diganti."""
+    renames = (
+        ("sales", "staf 1", "Staf 1 - Admin Penjualan"),
+        ("pajak", "staf 2", "Staf 2 - Admin Pajak"),
+    )
+    changed = False
+    for old_u, new_u, new_nama in renames:
+        old_user = session.exec(select(User).where(User.username == old_u)).first()
+        new_exists = session.exec(select(User).where(User.username == new_u)).first()
+        if old_user and not new_exists:
+            old_user.username = new_u
+            old_user.nama_lengkap = new_nama
+            changed = True
+    if changed:
+        session.commit()
 
 
 def init_database(target_engine=None) -> None:
@@ -229,15 +319,15 @@ def init_database(target_engine=None) -> None:
                     role="owner",
                 ),
                 User(
-                    username="sales",
+                    username="staf 1",
                     password_hash=hash_pwd("123"),
-                    nama_lengkap="Staf Admin Penjualan",
+                    nama_lengkap="Staf 1 - Admin Penjualan",
                     role="sales",
                 ),
                 User(
-                    username="pajak",
+                    username="staf 2",
                     password_hash=hash_pwd("123"),
-                    nama_lengkap="Staf Admin Pajak",
+                    nama_lengkap="Staf 2 - Admin Pajak",
                     role="pajak",
                 ),
                 User(
@@ -248,4 +338,15 @@ def init_database(target_engine=None) -> None:
                 ),
             ]
             session.add_all(default_users)
+            session.commit()
+        else:
+            _migrate_default_usernames(session)
+
+        if not session.exec(select(CompanyProfile)).first():
+            session.add(
+                CompanyProfile(
+                    nama_perusahaan=DEFAULT_COMPANY_NAME,
+                    alamat=DEFAULT_COMPANY_ADDRESS,
+                )
+            )
             session.commit()

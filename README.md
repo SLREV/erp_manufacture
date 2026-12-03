@@ -1,0 +1,192 @@
+# Mini-ERP Manufaktur — PT MANNA ENGINEERING TEKNIK INDONESIA
+
+Aplikasi Mini-ERP berbasis web untuk **PT MANNA ENGINEERING TEKNIK INDONESIA** menggunakan **Python**, **NiceGUI**, **SQLModel (SQLite WAL)**, **FPDF2**, dan **OpenPyXL**.
+
+> **Alamat Perusahaan Default (Kop Surat PDF):**  
+> JL. GALAXI RAYA, RUKO TAMAN GALAXI BLOK B 289 B, JAKASETIA, RT.003/RW.010, BEKASI SELATAN, KOTA BEKASI, JAWA BARAT 17147
+
+Dirancang ringan untuk dijalankan langsung lewat Python maupun dibungkus menjadi `.exe` (PyInstaller) pada jaringan lokal (LAN) multi-komputer.
+
+---
+
+## Alur Kerja (SAP-Flow)
+
+```text
+Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk (+ Gambar Kerja)
+                                                            │
+                        ┌───────────────────────────────────┴───────────────────────────────┐
+                        ▼                                                                   ▼
+             Schedule PPIC & Produksi                                       Pembayaran (DP/Pelunasan)
+         (Update Tahap & Biaya HPP Aktual)                                  & Cetak Surat Jalan / Invoice
+                        │                                                                   │
+                        └───────────────────────────▶ Laba/Rugi & Audit Log ◀───────────────┘
+                                                      (Export Laporan Excel)
+```
+
+---
+
+## Fitur Utama
+
+- **Dashboard Utama**: Ringkasan PO aktif, PO selesai kirim, peringatan deadline terlewati, serta ringkasan omzet/pembayaran/laba kotor sesuai hak akses role.
+- **Master Klien (`Customer`)**: Pengelolaan data perusahaan klien (kode klien, nama, NPWP, telepon, alamat) yang terintegrasi ke form Penawaran dan PO Masuk.
+- **Penawaran & Pajak (`SalesQuotation` & `PajakPPh21`)**:
+  - Pembuatan penawaran dengan kalkulasi otomatis **Subtotal, PPN (%), PPh 23 (%), dan Total Netto**.
+  - Cetak **PDF Penawaran** dan pembatalan penawaran berstatus `Open`.
+  - Pencatatan & rekap **Pajak PPh 21** per periode (`YYYY-MM`) untuk Karyawan Tetap dan Tenaga Ahli/Borongan.
+- **PO Masuk, Gambar Kerja, Pembayaran & Surat Jalan (`JobOrder`)**:
+  - **SAP Copy-To**: Salin data otomatis dari Penawaran `Open` ke PO baru (status penawaran otomatis berubah menjadi `Converted to PO`).
+  - Upload **Gambar Kerja / Blueprint** (JPG/PNG, maks. 10 MB) dengan validasi ekstensi, magic bytes, sanitasi nama file, dan akses terproteksi login (`/uploads/{filename}`).
+  - Pencatatan **DP & Pelunasan** dengan pembaruan status bayar otomatis (`Belum DP` → `DP Masuk` → `Lunas`).
+  - Cetak **Surat Jalan PDF** (otomatis mengurangi `open_qty` di Schedule PPIC dan mengubah tahap menjadi `Selesai` saat sisa kirim `0`) serta **Invoice PDF**.
+- **Manajemen Akuntansi — Kas Harian (Staf 1 & Owner)**:
+  - Pencatatan pemasukan dan pengeluaran uang kas harian (tanggal, jenis, kategori, metode Tunai/Transfer Bank, referensi PO opsional, nominal, keterangan) dengan perhitungan **Saldo Berjalan** otomatis dan cetak **PDF Buku Kas Harian**.
+  - Transaksi Staf 1 masuk berstatus `Pending` untuk diverifikasi oleh Staf 2 / Owner.
+- **Manajemen Akuntansi Global (Staf 2 / Admin 2 & Owner)**:
+  - Konsolidasi seluruh catatan Kas Harian Staf 1, input **Jurnal Akuntansi Global**, antrean **Verifikasi / Rekonsiliasi** kas harian, pemisahan saldo **Tunai vs Transfer Bank**, **Rekap per Kategori**, **Monitoring Piutang PO (AR)**, HPP Aktual, dan Pajak PPh 21 dengan filter periode (`Semua` atau `YYYY-MM`).
+  - **Export Excel Akuntansi Global (`.xlsx`)** 5 sheet dan **Cetak PDF Laporan Akuntansi Global** dengan Kop Surat + Logo perusahaan.
+- **Schedule PPIC & Engineering**:
+  - Melihat jadwal aktif, peringatan keterlambatan deadline, dan preview Gambar Kerja.
+  - Memperbarui tahap produksi (`Antrean`, `Engineering`, `Produksi`, `QC`, `Selesai`) dan mencatat tambahan biaya bahan / **HPP Aktual**.
+  - **Tanpa akses harga jual / nilai PO** untuk menjaga kerahasiaan komersial.
+- **Laporan Owner, Profil Perusahaan & Audit Trail**:
+  - Laporan Laba/Rugi per Job Order (`Nilai PO - HPP Aktual`).
+  - **Export Laporan Excel (`.xlsx`)** berisi 4 sheet: *Laba Rugi Job Order*, *Penawaran*, *Pajak PPh 21*, dan *Audit Log*.
+  - **Profil Perusahaan & Kop Surat PDF**: Ubah nama perusahaan, alamat, telepon, email, NPWP, info rekening bank (tampil di Invoice), serta ganti logo perusahaan (otomatis terpasang pada PDF Penawaran, Surat Jalan, dan Invoice tanpa perlu build ulang `.exe`).
+  - Hapus PO dengan dialog konfirmasi (termasuk pembersihan gambar kerja terkait).
+  - Manajemen pengguna (tambah staf baru) & **Audit Log** yang dapat dicari.
+- **Keamanan**:
+  - Hashing password **PBKDF2-HMAC-SHA256** (260.000 iterasi + salt acak per pengguna) dengan auto-upgrade dari hash SHA-256 lama.
+  - Fitur **Ganti Password** untuk setiap pengguna.
+  - Penegakan hak akses berbasis peran (**RBAC**) di sisi UI maupun layer service.
+
+---
+
+## Matriks Hak Akses (RBAC)
+
+| Modul / Aksi | `owner` | `sales` | `pajak` | `ppic` |
+|---|:---:|:---:|:---:|:---:|
+| Dashboard (Statistik Operasional) | Ya | Ya | Ya | Ya |
+| Dashboard (Omzet / Nilai PO) | Ya | Ya | Ya | Tidak |
+| Dashboard (Laba Kotor) | Ya | Tidak | Tidak | Tidak |
+| Master Klien (Tambah / Lihat) | Ya | Ya | Ya | Tidak |
+| Penawaran, PPN/PPh 23 & PPh 21 | Ya | Tidak | Ya | Tidak |
+| Akuntansi Global (Verifikasi Kas, Jurnal, Rekap, Piutang, Export) | Ya | Tidak | Ya | Tidak |
+| PO Masuk, Pembayaran, Surat Jalan & Invoice | Ya | Ya | Tidak | Tidak |
+| Kas Harian (Pemasukan & Pengeluaran Kas Harian) | Ya | Ya | Tidak | Tidak |
+| Schedule PPIC, Gambar Kerja & Input HPP Aktual | Ya | Tidak | Tidak | Ya |
+| Laba/Rugi, Export Excel, Hapus PO, Kelola User & Audit Log | Ya | Tidak | Tidak | Tidak |
+
+---
+
+## Struktur Proyek
+
+```text
+erp_manufacture/
+├── assets/
+│   └── logo_manna.png  # Logo default perusahaan (Kop Surat PDF, Login & Header)
+├── main.py             # Aplikasi web NiceGUI, routing, auth guard, /company-logo & /uploads aman
+├── models.py           # Konfigurasi DB (SQLite WAL), hashing PBKDF2, model SQLModel, & migrasi ringan
+├── services.py         # Logika bisnis, validasi, RBAC, profil perusahaan, upload aman, & export Excel
+├── pdf_gen.py          # Generator PDF (Kop Surat Logo + Alamat: Penawaran, Surat Jalan, Invoice)
+├── requirements.txt    # Dependensi Python
+├── pytest.ini          # Konfigurasi pytest
+└── tests/
+    ├── test_erp.py     # Unit & integration test (auth, DB migration, RBAC, alur ERP, PDF, Excel, upload)
+    └── test_ui.py      # Simulasi end-to-end antarmuka NiceGUI
+```
+
+---
+
+## Persyaratan & Cara Menjalankan
+
+### 1. Persyaratan
+- Python **3.10+** (disarankan Python 3.11)
+
+### 2. Instalasi Dependensi
+
+**Linux / macOS:**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 3. Menjalankan Aplikasi
+```bash
+python main.py
+```
+Secara default aplikasi berjalan di `http://0.0.0.0:8080`.
+- Akses di komputer server: `http://localhost:8080`
+- Akses dari komputer lain dalam 1 jaringan LAN: `http://<IP-KOMPUTER-INDUK>:8080`
+
+---
+
+## Akun Default
+
+Saat database pertama kali dibuat, sistem otomatis membuat 4 akun awal dengan password default **`123`**:
+
+| Username | Password Awal | Role | Keterangan |
+|---|---|---|---|
+| `owner` | `123` | `owner` | Direktur / Pemilik |
+| `staf 1` | `123` | `sales` | Staf 1 - Admin Penjualan |
+| `staf 2` | `123` | `pajak` | Staf 2 - Admin Pajak |
+| `ppic` | `123` | `ppic` | Staf Engineering & PPIC |
+
+> **Penting:** Segera ganti password akun default melalui tombol **Password** di pojok kanan atas setelah login pertama di lingkungan produksi.
+
+---
+
+## Konfigurasi Environment Variable (Opsional)
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `ERP_DATA_DIR` | `C:/DataERP` (Windows) / `./data` (Linux/macOS) | Direktori penyimpanan database `manufaktur.db`, folder `uploads/`, dan `.storage_secret` |
+| `ERP_STORAGE_SECRET` | Auto-generated di `ERP_DATA_DIR/.storage_secret` | Kunci rahasia sesi NiceGUI |
+| `ERP_HOST` | `0.0.0.0` | Alamat bind server |
+| `ERP_PORT` | `8080` | Port server HTTP |
+| `ERP_OPEN_BROWSER` | `0` | Set `1` agar browser otomatis terbuka saat aplikasi dijalankan |
+
+---
+
+## Backup & Penyimpanan Data
+
+- Database SQLite menggunakan mode **WAL** (`journal_mode=WAL`, `busy_timeout=5000`) sehingga aman untuk akses baca/tulis bersamaan di LAN.
+- Seluruh data tersimpan di luar kode sumber/executable (`C:/DataERP` di Windows atau `./data` di Linux/macOS):
+  - `manufaktur.db` — database utama
+  - `uploads/` — gambar kerja / blueprint PO
+- Untuk backup rutin, cukup salin seluruh folder data tersebut saat aplikasi sedang berhenti (atau gunakan perintah backup SQLite).
+
+---
+
+## Build File `.exe` (Windows — PyInstaller)
+
+Untuk membuat executable Windows yang ringan:
+
+```powershell
+pyinstaller --noconfirm --onedir --name "MiniERP_Manufaktur" ^
+  --add-data "assets;assets" ^
+  --add-data ".venv\Lib\site-packages\nicegui;nicegui" ^
+  --exclude-module pytest ^
+  --exclude-module _pytest ^
+  main.py
+```
+
+Data tetap tersimpan di `C:/DataERP`, sehingga pembaruan `.exe` tidak akan menghapus database maupun lampiran gambar kerja.
+
+---
+
+## Menjalankan Pengujian Otomatis
+
+Pasang `pytest` (jika belum terpasang), lalu jalankan:
+
+```bash
+pip install pytest
+pytest -v
+```

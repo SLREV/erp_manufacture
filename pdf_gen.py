@@ -1,5 +1,10 @@
 from datetime import date
+from typing import Optional
+
 from fpdf import FPDF, XPos, YPos
+
+import models
+import services
 
 _UNICODE_REPLACEMENTS = {
     "\u00d8": "Dia.",   # Ø
@@ -37,26 +42,88 @@ def _fmt_rp(amount: float) -> str:
     return f"Rp {float(amount or 0.0):,.0f}"
 
 
-def _render_header(pdf: FPDF, title: str) -> None:
-    pdf.set_font("Helvetica", "B", 15)
+def _resolve_company(company=None):
+    if company is not None:
+        return company
+    return services.get_company_profile()
+
+
+def _render_header(pdf: FPDF, title: str, company=None) -> None:
+    """Render Kop Surat perusahaan (Logo + Nama PT + Alamat + Kontak) diikuti judul dokumen."""
+    profile = _resolve_company(company)
+    logo_path = models.resolve_company_logo_path(profile)
+
+    top_y = 10.0
+    logo_w = 24.0
+    logo_bottom_y = top_y
+
+    if logo_path and logo_path.is_file():
+        pdf.image(str(logo_path), x=10.0, y=top_y, w=logo_w)
+        logo_bottom_y = top_y + logo_w
+        text_x = 38.0
+        text_w = 162.0
+    else:
+        text_x = 10.0
+        text_w = 190.0
+
+    # Nama Perusahaan
+    pdf.set_xy(text_x, top_y + 1.0)
+    pdf.set_font("Helvetica", "B", 13.5)
+    pdf.set_text_color(20, 35, 65)
+    pdf.multi_cell(text_w, 6, _safe_text(profile.nama_perusahaan), align="L")
+
+    # Alamat Perusahaan
+    pdf.set_x(text_x)
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.set_text_color(60, 60, 60)
+    pdf.multi_cell(text_w, 4.5, _safe_text(profile.alamat), align="L")
+
+    # Kontak / NPWP (jika diisi)
+    meta_parts = []
+    if getattr(profile, "telepon", ""):
+        meta_parts.append(f"Telp: {profile.telepon}")
+    if getattr(profile, "email", ""):
+        meta_parts.append(f"Email: {profile.email}")
+    if getattr(profile, "npwp", ""):
+        meta_parts.append(f"NPWP: {profile.npwp}")
+    if meta_parts:
+        pdf.set_x(text_x)
+        pdf.set_font("Helvetica", "", 8)
+        pdf.multi_cell(text_w, 4.2, _safe_text("  |  ".join(meta_parts)), align="L")
+
+    # Garis pemisah Kop Surat (double line)
+    divider_y = max(pdf.get_y(), logo_bottom_y) + 3.0
+    pdf.set_draw_color(30, 58, 138)
+    pdf.set_line_width(0.7)
+    pdf.line(10.0, divider_y, 200.0, divider_y)
+    pdf.set_line_width(0.2)
+    pdf.line(10.0, divider_y + 1.2, 200.0, divider_y + 1.2)
+
+    # Reset warna & garis untuk isi dokumen
+    pdf.set_draw_color(0, 0, 0)
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_xy(10.0, divider_y + 5.0)
+
+    # Judul Dokumen
+    pdf.set_font("Helvetica", "B", 13)
     pdf.cell(
         0,
-        10,
-        _safe_text(f"{title} - PT JASA MANUFAKTUR PRESISI"),
+        8,
+        _safe_text(title),
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
         align="C",
     )
-    pdf.set_font("Helvetica", "", 10)
+    pdf.set_font("Helvetica", "", 9.5)
     pdf.cell(
         0,
-        6,
+        5,
         f"Tanggal Cetak: {date.today().strftime('%d-%m-%Y')}",
         new_x=XPos.LMARGIN,
         new_y=YPos.NEXT,
         align="C",
     )
-    pdf.ln(6)
+    pdf.ln(5)
 
 
 def _render_row_with_wrapping(pdf: FPDF, desc: str, desc_w: float, rest_cells: list[tuple[float, str, str]]) -> None:
@@ -78,18 +145,18 @@ def _render_row_with_wrapping(pdf: FPDF, desc: str, desc_w: float, rest_cells: l
     pdf.set_xy(x_start, y_start + row_h)
 
 
-def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0) -> bytes:
+def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0, company: Optional[models.CompanyProfile] = None) -> bytes:
     jenis_norm = (jenis or "").strip().upper()
     if jenis_norm not in {"SURAT JALAN", "INVOICE"}:
         raise ValueError(f"Jenis dokumen tidak didukung: {jenis}")
 
+    profile = _resolve_company(company)
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
-    _render_header(pdf, jenis_norm)
+    _render_header(pdf, jenis_norm, company=profile)
 
     # Informasi PO
-    pdf.set_font("Helvetica", "B", 10)
     meta_rows = [
         ("Nomor PO / SPK", jo.no_po),
         ("Kepada Klien", jo.nama_klien),
@@ -142,7 +209,14 @@ def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0) -> bytes:
         pdf.cell(150, 7, "Sisa Tagihan :", border=0, align="R")
         pdf.cell(40, 7, _fmt_rp(sisa_tagihan), border=0, align="R", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
-        pdf.ln(14)
+        if getattr(profile, "rekening_bank", ""):
+            pdf.ln(4)
+            pdf.set_font("Helvetica", "B", 9.5)
+            pdf.cell(0, 6, "Informasi Pembayaran / Transfer:", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.multi_cell(0, 5, _safe_text(profile.rekening_bank))
+
+        pdf.ln(12)
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(120, 6, "", border=0)
         pdf.cell(70, 6, "Hormat Kami,", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
@@ -172,12 +246,13 @@ def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0) -> bytes:
     return bytes(pdf.output())
 
 
-def generate_penawaran_pdf(sq) -> bytes:
-    """Cetak PDF Penawaran Harga (Sales Quotation) beserta rincian PPN & PPh 23."""
+def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) -> bytes:
+    """Cetak PDF Penawaran Harga (Sales Quotation) beserta Kop Surat, PPN & PPh 23."""
+    profile = _resolve_company(company)
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
-    _render_header(pdf, "PENAWARAN HARGA (QUOTATION)")
+    _render_header(pdf, "PENAWARAN HARGA (QUOTATION)", company=profile)
 
     meta_rows = [
         ("No. Penawaran", sq.no_penawaran),
@@ -234,5 +309,92 @@ def generate_penawaran_pdf(sq) -> bytes:
     pdf.ln(16)
     pdf.cell(120, 6, "", border=0)
     pdf.cell(70, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    return bytes(pdf.output())
+
+
+def generate_laporan_kas_pdf(
+    transaksi_rows: list[dict],
+    ringkasan: dict,
+    judul: str = "LAPORAN AKUNTANSI & BUKU KAS",
+    company: Optional[models.CompanyProfile] = None,
+) -> bytes:
+    """Cetak PDF Buku Kas Harian / Laporan Akuntansi Global dengan Kop Surat & Logo perusahaan."""
+    profile = _resolve_company(company)
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    _render_header(pdf, f"{judul} ({ringkasan.get('periode', 'Semua Periode')})", company=profile)
+
+    # Ringkasan Keuangan
+    pdf.set_fill_color(240, 244, 252)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(63, 7, f"Total Pemasukan: {_fmt_rp(ringkasan.get('total_pemasukan', 0))}", border=1, fill=True)
+    pdf.cell(63, 7, f"Total Pengeluaran: {_fmt_rp(ringkasan.get('total_pengeluaran', 0))}", border=1, fill=True)
+    pdf.cell(
+        64,
+        7,
+        f"Saldo Bersih: {_fmt_rp(ringkasan.get('saldo_bersih', 0))}",
+        border=1,
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.cell(95, 6, f"Saldo Kas Tunai: {_fmt_rp(ringkasan.get('saldo_tunai', 0))}", border=1)
+    pdf.cell(
+        95,
+        6,
+        f"Saldo Transfer Bank: {_fmt_rp(ringkasan.get('saldo_bank', 0))}",
+        border=1,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(4)
+
+    # Tabel Buku Kas (kronologis)
+    pdf.set_fill_color(230, 235, 245)
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.cell(21, 7, "Tanggal", border=1, align="C", fill=True)
+    pdf.cell(32, 7, "Kategori", border=1, align="L", fill=True)
+    pdf.cell(57, 7, "Keterangan", border=1, align="L", fill=True)
+    pdf.cell(26, 7, "Pemasukan", border=1, align="R", fill=True)
+    pdf.cell(26, 7, "Pengeluaran", border=1, align="R", fill=True)
+    pdf.cell(28, 7, "Saldo", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.set_font("Helvetica", "", 8)
+    kronologis = list(reversed(transaksi_rows))
+    if not kronologis:
+        pdf.cell(190, 7, "Belum ada transaksi kas pada periode ini.", border=1, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    else:
+        for t in kronologis:
+            ket = _safe_text(t.get("keterangan", ""))
+            if len(ket) > 36:
+                ket = ket[:33] + "..."
+            kat = _safe_text(t.get("kategori", ""))
+            if len(kat) > 20:
+                kat = kat[:17] + "..."
+            pdf.cell(21, 6.5, _safe_text(t.get("tanggal_str", "")), border=1, align="C")
+            pdf.cell(32, 6.5, kat, border=1, align="L")
+            pdf.cell(57, 6.5, ket, border=1, align="L")
+            pdf.cell(26, 6.5, f"{t.get('pemasukan', 0):,.0f}" if t.get("pemasukan", 0) else "-", border=1, align="R")
+            pdf.cell(26, 6.5, f"{t.get('pengeluaran', 0):,.0f}" if t.get("pengeluaran", 0) else "-", border=1, align="R")
+            pdf.cell(
+                28,
+                6.5,
+                f"{t.get('saldo_berjalan', 0):,.0f}",
+                border=1,
+                align="R",
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
+
+    pdf.ln(10)
+    pdf.set_font("Helvetica", "", 9.5)
+    pdf.cell(95, 6, "Disiapkan Oleh,", border=0, align="C")
+    pdf.cell(95, 6, "Disetujui Oleh (Akuntansi / Owner),", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(16)
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C")
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     return bytes(pdf.output())
