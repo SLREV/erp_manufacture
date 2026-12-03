@@ -93,6 +93,20 @@ VALID_PPIC_STAGES = ("Antrean", "Engineering", "Produksi", "QC", "Selesai")
 VALID_SQ_STATUSES = ("Open", "Converted to PO", "Canceled")
 VALID_PAYMENT_STATUSES = ("Belum DP", "DP Masuk", "Lunas")
 VALID_PPH21_CATEGORIES = ("Karyawan Tetap", "Tenaga Ahli/Borongan")
+VALID_KAS_JENIS = ("Pemasukan", "Pengeluaran")
+VALID_KAS_METODE = ("Tunai / Kas", "Transfer Bank")
+VALID_KAS_STATUS = ("Pending", "Terverifikasi")
+VALID_KAS_KATEGORI = (
+    "Pembayaran Klien / DP",
+    "Operasional Harian",
+    "Pembelian Bahan/Material",
+    "Transportasi & Pengiriman",
+    "Gaji & Upah",
+    "Utilitas (Listrik/Air/Internet)",
+    "Pajak & Administrasi",
+    "Perawatan Mesin/Alat",
+    "Lain-lain",
+)
 
 # --- Keamanan Password (PBKDF2-HMAC-SHA256 + Backward Compatibility SHA-256) ---
 _PBKDF2_PREFIX = "pbkdf2_sha256"
@@ -226,7 +240,23 @@ class PajakPPh21(SQLModel, table=True):
     potongan_pph21: float
 
 
-# --- 7. Audit Trail (Catatan Aktivitas) ---
+# --- 7. Pencatatan Kas Harian (Staf 1) & Akuntansi Global (Staf 2 / Owner) ---
+class TransaksiKas(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tanggal: date = Field(default_factory=date.today, index=True)
+    jenis: str  # 'Pemasukan' atau 'Pengeluaran'
+    kategori: str
+    keterangan: str
+    nominal: float
+    metode_bayar: str = "Tunai / Kas"  # 'Tunai / Kas' atau 'Transfer Bank'
+    referensi_po: str = ""
+    sumber: str = "Kas Harian"         # 'Kas Harian' atau 'Akuntansi Global'
+    dicatat_oleh: str = ""
+    status_verifikasi: str = "Pending"  # 'Pending' atau 'Terverifikasi'
+    diverifikasi_oleh: str = ""
+
+
+# --- 8. Audit Trail (Catatan Aktivitas) ---
 class AuditLog(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     waktu: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

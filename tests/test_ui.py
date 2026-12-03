@@ -103,24 +103,33 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_see("Laporan Laba/Rugi per Job Order & Audit Log")
             await user.should_see("Profil Perusahaan & Logo Kop Surat PDF")
 
-            # 5) Login as 'staf 1' (sales) & 'staf 2' (pajak)
+            # 5) Login as 'staf 1' (sales) -> sees Kas Harian, NOT Akuntansi Global
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
             set_login_fields("staf 1", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf 1 - Admin Penjualan")
             await user.should_see("PO Masuk & Surat Jalan")
+            await user.should_see("Kas Harian")
             await user.should_not_see("Penawaran & Pajak")
+            await user.should_not_see("Akuntansi Global")
+            user.find("Kas Harian").click()
+            await user.should_see("Manajemen Akuntansi — Kas Harian (Staf 1)")
 
+            # 6) Login as 'staf 2' (pajak) -> sees Akuntansi Global, NOT Kas Harian
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
             set_login_fields("staf 2", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf 2 - Admin Pajak")
             await user.should_see("Penawaran & Pajak")
+            await user.should_see("Akuntansi Global")
             await user.should_not_see("PO Masuk & Surat Jalan")
+            await user.should_not_see("Kas Harian")
+            user.find("Akuntansi Global").click()
+            await user.should_see("Manajemen Akuntansi Global (Admin / Staf 2)")
 
-            # 6) Logout & login as PPIC -> verify selling prices are NOT exposed
+            # 7) Logout & login as PPIC -> verify selling prices & accounting modules are NOT exposed
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
 
@@ -130,6 +139,8 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_not_see("Total Nilai PO")
             await user.should_not_see("Laba Kotor")
             await user.should_not_see("PO Masuk & Surat Jalan")
+            await user.should_not_see("Kas Harian")
+            await user.should_not_see("Akuntansi Global")
 
             user.find("Schedule PPIC & Gambar").click()
             await user.should_see("Jadwal Produksi & Engineering (PPIC)")

@@ -21,7 +21,11 @@ from models import (
     JobOrder,
     PajakPPh21,
     SalesQuotation,
+    TransaksiKas,
     User,
+    VALID_KAS_JENIS,
+    VALID_KAS_KATEGORI,
+    VALID_KAS_METODE,
     VALID_PPH21_CATEGORIES,
     VALID_PPIC_STAGES,
     VALID_ROLES,
@@ -728,6 +732,439 @@ def update_progress_ppic(
         return jo, f"Progres PO {jo.no_po} diperbarui ke tahap '{stage_baru}'."
 
 
+# --- AKUNTANSI: KAS HARIAN (STAF 1) & AKUNTANSI GLOBAL (STAF 2 / OWNER) ---
+def _parse_periode(periode: Optional[str]) -> Optional[str]:
+    clean = (periode or "").strip()
+    if not clean or clean.lower() == "semua":
+        return None
+    if not _PERIODE_RE.match(clean):
+        raise ValueError("Format periode harus YYYY-MM (contoh: 2026-12).")
+    return clean
+
+
+def buat_transaksi_kas(user: dict, data: dict) -> tuple[Optional[TransaksiKas], str]:
+    """Catat pemasukan atau pengeluaran uang kas harian (Staf 1) maupun jurnal global (Staf 2 / Owner)."""
+    if not _has_role(user, ("owner", "sales", "pajak")):
+        return None, "Akses ditolak: Anda tidak memiliki hak mencatat transaksi kas/akuntansi."
+
+    tanggal_raw = data.get("tanggal", date.today())
+    if isinstance(tanggal_raw, date):
+        tanggal = tanggal_raw
+    elif isinstance(tanggal_raw, str):
+        try:
+            tanggal = date.fromisoformat(tanggal_raw.strip())
+        except ValueError:
+            return None, "Format tanggal harus YYYY-MM-DD."
+    else:
+        return None, "Tanggal transaksi tidak valid."
+
+    jenis = str(data.get("jenis", "")).strip()
+    if jenis not in VALID_KAS_JENIS:
+        return None, f"Jenis transaksi harus salah satu dari: {', '.join(VALID_KAS_JENIS)}."
+
+    kategori = str(data.get("kategori", "")).strip() or "Lain-lain"
+    if kategori not in VALID_KAS_KATEGORI:
+        return None, f"Kategori tidak valid. Pilih salah satu: {', '.join(VALID_KAS_KATEGORI)}."
+
+    metode = str(data.get("metode_bayar", "Tunai / Kas")).strip()
+    if metode not in VALID_KAS_METODE:
+        return None, f"Metode bayar harus salah satu dari: {', '.join(VALID_KAS_METODE)}."
+
+    keterangan = str(data.get("keterangan", "")).strip()
+    if not keterangan:
+        return None, "Keterangan transaksi wajib diisi."
+
+    try:
+        nominal = round(float(data["nominal"]), 2)
+    except (KeyError, TypeError, ValueError):
+        return None, "Nominal harus berupa angka valid."
+
+    if nominal <= 0:
+        return None, "Nominal transaksi harus lebih besar dari 0."
+
+    referensi_po = str(data.get("referensi_po", "")).strip()
+    role = user.get("role", "")
+    sumber = str(data.get("sumber", "")).strip()
+    if not sumber:
+        sumber = "Kas Harian" if role == "sales" else "Akuntansi Global"
+
+    # Transaksi yang dicatat langsung oleh Staf 2 / Owner di Akuntansi Global otomatis terverifikasi
+    auto_verify = role in ("owner", "pajak") and sumber == "Akuntansi Global"
+    status_verif = "Terverifikasi" if auto_verify else "Pending"
+    verif_by = user.get("username", "") if auto_verify else ""
+
+    with Session(models.engine) as session:
+        tx = TransaksiKas(
+            tanggal=tanggal,
+            jenis=jenis,
+            kategori=kategori,
+            keterangan=keterangan,
+            nominal=nominal,
+            metode_bayar=metode,
+            referensi_po=referensi_po,
+            sumber=sumber,
+            dicatat_oleh=user.get("username", ""),
+            status_verifikasi=status_verif,
+            diverifikasi_oleh=verif_by,
+        )
+        session.add(tx)
+        catat_log(
+            session,
+            user,
+            f"[{sumber}] {jenis} Rp {nominal:,.0f} ({kategori} - {metode}): {keterangan}",
+        )
+        session.commit()
+        session.refresh(tx)
+        return tx, f"{jenis} sebesar Rp {nominal:,.0f} berhasil dicatat."
+
+
+def verifikasi_transaksi_kas(user: dict, tx_id: int) -> tuple[Optional[TransaksiKas], str]:
+    """Verifikasi / rekonsiliasi catatan kas harian oleh Staf 2 (Akuntansi Global) atau Owner."""
+    if not _has_role(user, ("owner", "pajak")):
+        return None, "Akses ditolak: hanya Staf 2 (Akuntansi Global) atau Owner yang dapat memverifikasi transaksi."
+
+    with Session(models.engine) as session:
+        tx = session.get(TransaksiKas, tx_id)
+        if not tx:
+            return None, "Transaksi kas tidak ditemukan."
+        if tx.status_verifikasi == "Terverifikasi":
+            return tx, "Transaksi ini sudah terverifikasi sebelumnya."
+
+        tx.status_verifikasi = "Terverifikasi"
+        tx.diverifikasi_oleh = user.get("username", "")
+        catat_log(
+            session,
+            user,
+            f"Verifikasi kas #{tx.id} ({tx.jenis} Rp {tx.nominal:,.0f} - {tx.keterangan})",
+        )
+        session.commit()
+        session.refresh(tx)
+        return tx, f"Transaksi #{tx.id} berhasil diverifikasi."
+
+
+def hapus_transaksi_kas(user: dict, tx_id: int) -> tuple[bool, str]:
+    """Hapus transaksi kas: Owner bisa hapus semua; Staf 1 hanya transaksi Pending miliknya; Staf 2 hanya Pending."""
+    if not _has_role(user, ("owner", "sales", "pajak")):
+        return False, "Akses ditolak."
+
+    with Session(models.engine) as session:
+        tx = session.get(TransaksiKas, tx_id)
+        if not tx:
+            return False, "Transaksi kas tidak ditemukan."
+
+        role = user.get("role", "")
+        if role != "owner":
+            if tx.status_verifikasi == "Terverifikasi":
+                return False, "Transaksi yang sudah terverifikasi hanya dapat dihapus oleh Owner."
+            if role == "sales" and tx.dicatat_oleh != user.get("username"):
+                return False, "Staf 1 hanya dapat menghapus catatan kas miliknya sendiri yang masih Pending."
+
+        catat_log(
+            session,
+            user,
+            f"Menghapus transaksi kas #{tx.id} ({tx.jenis} Rp {tx.nominal:,.0f} - {tx.keterangan})",
+        )
+        session.delete(tx)
+        session.commit()
+        return True, "Transaksi kas berhasil dihapus."
+
+
+def daftar_transaksi_kas(
+    periode: Optional[str] = None,
+    sumber: Optional[str] = None,
+) -> list[dict]:
+    """Ambil daftar transaksi kas beserta saldo berjalan (kronologis) lalu tampilkan terbaru di atas."""
+    clean_periode = _parse_periode(periode)
+    with Session(models.engine) as session:
+        stmt = select(TransaksiKas).order_by(TransaksiKas.tanggal.asc(), TransaksiKas.id.asc())
+        all_tx = list(session.exec(stmt).all())
+
+    if sumber:
+        all_tx = [t for t in all_tx if t.sumber == sumber]
+
+    running_balance = 0.0
+    enriched: list[dict] = []
+    for t in all_tx:
+        delta = t.nominal if t.jenis == "Pemasukan" else -t.nominal
+        running_balance = round(running_balance + delta, 2)
+        if clean_periode and t.tanggal.strftime("%Y-%m") != clean_periode:
+            continue
+        enriched.append({
+            "id": t.id,
+            "tanggal": t.tanggal,
+            "tanggal_str": t.tanggal.strftime("%d-%m-%Y"),
+            "periode": t.tanggal.strftime("%Y-%m"),
+            "jenis": t.jenis,
+            "kategori": t.kategori,
+            "keterangan": t.keterangan,
+            "nominal": t.nominal,
+            "pemasukan": t.nominal if t.jenis == "Pemasukan" else 0.0,
+            "pengeluaran": t.nominal if t.jenis == "Pengeluaran" else 0.0,
+            "saldo_berjalan": running_balance,
+            "metode_bayar": t.metode_bayar,
+            "referensi_po": t.referensi_po or "-",
+            "sumber": t.sumber,
+            "dicatat_oleh": t.dicatat_oleh,
+            "status_verifikasi": t.status_verifikasi,
+            "diverifikasi_oleh": t.diverifikasi_oleh or "-",
+        })
+
+    # Urutkan terbaru di atas untuk tampilan tabel
+    enriched.reverse()
+    return enriched
+
+
+def ringkasan_akuntansi_global(periode: Optional[str] = None) -> dict:
+    """Hitung ringkasan akuntansi global: Arus Kas Tunai/Bank, Kategori, Omzet/Piutang PO, HPP & PPh 21."""
+    clean_periode = _parse_periode(periode)
+    today = date.today()
+
+    with Session(models.engine) as session:
+        all_tx = list(session.exec(select(TransaksiKas)).all())
+        all_po = list(session.exec(select(JobOrder)).all())
+        all_pph21 = list(session.exec(select(PajakPPh21)).all())
+
+    if clean_periode:
+        tx_list = [t for t in all_tx if t.tanggal.strftime("%Y-%m") == clean_periode]
+        po_list = [p for p in all_po if p.tanggal_po.strftime("%Y-%m") == clean_periode]
+        pph_list = [r for r in all_pph21 if r.periode == clean_periode]
+    else:
+        tx_list = all_tx
+        po_list = all_po
+        pph_list = all_pph21
+
+    total_pemasukan = round(sum(t.nominal for t in tx_list if t.jenis == "Pemasukan"), 2)
+    total_pengeluaran = round(sum(t.nominal for t in tx_list if t.jenis == "Pengeluaran"), 2)
+    saldo_bersih = round(total_pemasukan - total_pengeluaran, 2)
+
+    # Saldo harian (khusus hari ini dari seluruh transaksi)
+    pemasukan_hari_ini = round(
+        sum(t.nominal for t in all_tx if t.tanggal == today and t.jenis == "Pemasukan"), 2
+    )
+    pengeluaran_hari_ini = round(
+        sum(t.nominal for t in all_tx if t.tanggal == today and t.jenis == "Pengeluaran"), 2
+    )
+
+    # Pemisahan saldo Tunai vs Transfer Bank
+    saldo_tunai = round(
+        sum(
+            (t.nominal if t.jenis == "Pemasukan" else -t.nominal)
+            for t in tx_list
+            if t.metode_bayar == "Tunai / Kas"
+        ),
+        2,
+    )
+    saldo_bank = round(
+        sum(
+            (t.nominal if t.jenis == "Pemasukan" else -t.nominal)
+            for t in tx_list
+            if t.metode_bayar == "Transfer Bank"
+        ),
+        2,
+    )
+
+    pending_verifikasi = sum(1 for t in tx_list if t.status_verifikasi == "Pending")
+
+    # Rekap per kategori
+    kat_map: dict[str, dict] = {}
+    for t in tx_list:
+        bucket = kat_map.setdefault(
+            t.kategori, {"kategori": t.kategori, "pemasukan": 0.0, "pengeluaran": 0.0, "netto": 0.0}
+        )
+        if t.jenis == "Pemasukan":
+            bucket["pemasukan"] = round(bucket["pemasukan"] + t.nominal, 2)
+        else:
+            bucket["pengeluaran"] = round(bucket["pengeluaran"] + t.nominal, 2)
+        bucket["netto"] = round(bucket["pemasukan"] - bucket["pengeluaran"], 2)
+
+    rekap_kategori = sorted(kat_map.values(), key=lambda x: x["pengeluaran"] + x["pemasukan"], reverse=True)
+
+    # Ringkasan PO, Piutang (AR), HPP & Pajak PPh 21
+    total_omzet_po = round(sum(p.total_nilai_po for p in po_list), 2)
+    total_bayar_po = round(sum(p.dp_masuk for p in po_list), 2)
+    total_piutang_po = round(sum(max(0.0, p.total_nilai_po - p.dp_masuk) for p in po_list), 2)
+    total_hpp_aktual = round(sum(p.hpp_aktual for p in po_list), 2)
+    laba_kotor_po = round(total_omzet_po - total_hpp_aktual, 2)
+    total_pph21 = round(sum(r.potongan_pph21 for r in pph_list), 2)
+
+    return {
+        "periode": clean_periode or "Semua Periode",
+        "total_pemasukan": total_pemasukan,
+        "total_pengeluaran": total_pengeluaran,
+        "saldo_bersih": saldo_bersih,
+        "saldo_tunai": saldo_tunai,
+        "saldo_bank": saldo_bank,
+        "pemasukan_hari_ini": pemasukan_hari_ini,
+        "pengeluaran_hari_ini": pengeluaran_hari_ini,
+        "pending_verifikasi": pending_verifikasi,
+        "jumlah_transaksi": len(tx_list),
+        "rekap_kategori": rekap_kategori,
+        "total_omzet_po": total_omzet_po,
+        "total_bayar_po": total_bayar_po,
+        "total_piutang_po": total_piutang_po,
+        "total_hpp_aktual": total_hpp_aktual,
+        "laba_kotor_po": laba_kotor_po,
+        "total_pph21": total_pph21,
+    }
+
+
+def export_akuntansi_global_excel(user: dict, periode: Optional[str] = None) -> tuple[Optional[bytes], str]:
+    """Export laporan Akuntansi Global (Ringkasan, Buku Kas, Rekap Kategori, Piutang PO, PPh 21) ke Excel."""
+    if not _has_role(user, ("owner", "pajak")):
+        return None, "Akses ditolak: hanya Staf 2 (Akuntansi Global) atau Owner yang dapat mengunduh laporan ini."
+
+    try:
+        clean_periode = _parse_periode(periode)
+    except ValueError as exc:
+        return None, str(exc)
+
+    summary = ringkasan_akuntansi_global(clean_periode)
+    tx_rows = list(reversed(daftar_transaksi_kas(clean_periode)))  # kronologis untuk pembukuan Excel
+
+    with Session(models.engine) as session:
+        all_po = list(session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all())
+        all_pph = list(session.exec(select(PajakPPh21).order_by(PajakPPh21.periode.desc())).all())
+
+    if clean_periode:
+        po_list = [p for p in all_po if p.tanggal_po.strftime("%Y-%m") == clean_periode]
+        pph_list = [r for r in all_pph if r.periode == clean_periode]
+    else:
+        po_list = all_po
+        pph_list = all_pph
+
+    wb = Workbook()
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    bold_font = Font(bold=True)
+
+    # Sheet 1: Ringkasan Keuangan Global
+    ws_sum = wb.active
+    ws_sum.title = "Ringkasan Keuangan"
+    ws_sum.append(["Pos Keuangan Global", "Periode", "Nilai (Rp)"])
+    for col_idx in range(1, 4):
+        c = ws_sum.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+
+    summary_items = [
+        ("Total Pemasukan Kas & Bank", summary["periode"], summary["total_pemasukan"]),
+        ("Total Pengeluaran Kas & Bank", summary["periode"], summary["total_pengeluaran"]),
+        ("Saldo Arus Kas Bersih", summary["periode"], summary["saldo_bersih"]),
+        ("Saldo Kas Tunai", summary["periode"], summary["saldo_tunai"]),
+        ("Saldo Transfer Bank", summary["periode"], summary["saldo_bank"]),
+        ("Total Omzet Job Order (PO)", summary["periode"], summary["total_omzet_po"]),
+        ("Total Pembayaran PO Masuk (DP/Pelunasan)", summary["periode"], summary["total_bayar_po"]),
+        ("Total Piutang PO Belum Tertagih (AR)", summary["periode"], summary["total_piutang_po"]),
+        ("Total HPP Aktual Produksi", summary["periode"], summary["total_hpp_aktual"]),
+        ("Laba Kotor Job Order (Omzet - HPP)", summary["periode"], summary["laba_kotor_po"]),
+        ("Total Potongan Pajak PPh 21", summary["periode"], summary["total_pph21"]),
+    ]
+    for row_vals in summary_items:
+        ws_sum.append(list(row_vals))
+    for r in range(2, ws_sum.max_row + 1):
+        ws_sum.cell(row=r, column=3).number_format = "#,##0"
+
+    # Sheet 2: Buku Kas & Jurnal Global
+    ws_kas = wb.create_sheet(title="Buku Kas & Jurnal")
+    kas_headers = [
+        "ID",
+        "Tanggal",
+        "Sumber",
+        "Jenis",
+        "Kategori",
+        "Metode",
+        "Ref. PO",
+        "Keterangan",
+        "Pemasukan (Rp)",
+        "Pengeluaran (Rp)",
+        "Saldo Berjalan (Rp)",
+        "Dicatat Oleh",
+        "Status Verifikasi",
+        "Verifikator",
+    ]
+    ws_kas.append(kas_headers)
+    for col_idx in range(1, len(kas_headers) + 1):
+        c = ws_kas.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+
+    for t in tx_rows:
+        ws_kas.append([
+            t["id"],
+            t["tanggal_str"],
+            t["sumber"],
+            t["jenis"],
+            t["kategori"],
+            t["metode_bayar"],
+            t["referensi_po"],
+            t["keterangan"],
+            t["pemasukan"],
+            t["pengeluaran"],
+            t["saldo_berjalan"],
+            t["dicatat_oleh"],
+            t["status_verifikasi"],
+            t["diverifikasi_oleh"],
+        ])
+
+    tot_row = ws_kas.max_row + 1
+    ws_kas.cell(row=tot_row, column=1, value="TOTAL").font = bold_font
+    ws_kas.cell(row=tot_row, column=9, value=summary["total_pemasukan"]).font = bold_font
+    ws_kas.cell(row=tot_row, column=10, value=summary["total_pengeluaran"]).font = bold_font
+    ws_kas.cell(row=tot_row, column=11, value=summary["saldo_bersih"]).font = bold_font
+    for r in range(2, tot_row + 1):
+        for col_i in (9, 10, 11):
+            ws_kas.cell(row=r, column=col_i).number_format = "#,##0"
+
+    # Sheet 3: Rekap per Kategori
+    ws_kat = wb.create_sheet(title="Rekap Kategori")
+    ws_kat.append(["Kategori", "Total Pemasukan (Rp)", "Total Pengeluaran (Rp)", "Netto (Rp)"])
+    for col_idx in range(1, 5):
+        c = ws_kat.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+    for k in summary["rekap_kategori"]:
+        ws_kat.append([k["kategori"], k["pemasukan"], k["pengeluaran"], k["netto"]])
+    for r in range(2, ws_kat.max_row + 1):
+        for col_i in (2, 3, 4):
+            ws_kat.cell(row=r, column=col_i).number_format = "#,##0"
+
+    # Sheet 4: Piutang & PO
+    ws_po = wb.create_sheet(title="Piutang & PO")
+    ws_po.append(["No. PO", "Tanggal PO", "Klien", "Status Bayar", "Nilai PO (Rp)", "Terbayar (Rp)", "Piutang / Sisa (Rp)", "HPP Aktual (Rp)"])
+    for col_idx in range(1, 9):
+        c = ws_po.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+    for p in po_list:
+        sisa = max(0.0, round(p.total_nilai_po - p.dp_masuk, 2))
+        ws_po.append([p.no_po, str(p.tanggal_po), p.nama_klien, p.status_bayar, p.total_nilai_po, p.dp_masuk, sisa, p.hpp_aktual])
+    for r in range(2, ws_po.max_row + 1):
+        for col_i in (5, 6, 7, 8):
+            ws_po.cell(row=r, column=col_i).number_format = "#,##0"
+
+    # Sheet 5: Pajak PPh 21
+    ws_pph = wb.create_sheet(title="Pajak PPh 21")
+    ws_pph.append(["Periode", "Nama Penerima", "Kategori", "Penghasilan Bruto (Rp)", "Potongan PPh 21 (Rp)"])
+    for col_idx in range(1, 6):
+        c = ws_pph.cell(row=1, column=col_idx)
+        c.fill = header_fill
+        c.font = header_font
+    for r_pph in pph_list:
+        ws_pph.append([r_pph.periode, r_pph.nama_penerima, r_pph.kategori, r_pph.penghasilan_bruto, r_pph.potongan_pph21])
+    for r in range(2, ws_pph.max_row + 1):
+        for col_i in (4, 5):
+            ws_pph.cell(row=r, column=col_i).number_format = "#,##0"
+
+    for ws in (ws_sum, ws_kas, ws_kat, ws_po, ws_pph):
+        for col in ws.columns:
+            max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+            ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue(), "Laporan Akuntansi Global Excel berhasil dibuat."
+
+
 # --- OWNER: HAPUS JOB ORDER & EXPORT EXCEL ---
 def hapus_job_order(user: dict, po_id: int) -> tuple[bool, str]:
     if not _has_role(user, ("owner",)):
@@ -865,7 +1302,28 @@ def export_laporan_excel(user: dict) -> tuple[Optional[bytes], str]:
     for p in pph_records:
         ws3.append([p.periode, p.nama_penerima, p.kategori, p.penghasilan_bruto, p.potongan_pph21])
 
-    # Sheet 4: Audit Log
+    # Sheet 4: Buku Kas & Akuntansi
+    ws_kas_all = wb.create_sheet(title="Buku Kas")
+    ws_kas_all.append(["Tanggal", "Sumber", "Jenis", "Kategori", "Metode", "Keterangan", "Pemasukan", "Pengeluaran", "Saldo", "Status"])
+    for col_idx in range(1, 11):
+        cell = ws_kas_all.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+    for t in reversed(daftar_transaksi_kas()):
+        ws_kas_all.append([
+            t["tanggal_str"],
+            t["sumber"],
+            t["jenis"],
+            t["kategori"],
+            t["metode_bayar"],
+            t["keterangan"],
+            t["pemasukan"],
+            t["pengeluaran"],
+            t["saldo_berjalan"],
+            t["status_verifikasi"],
+        ])
+
+    # Sheet 5: Audit Log
     ws4 = wb.create_sheet(title="Audit Log")
     headers4 = ["Waktu", "Username", "Role", "Aktivitas"]
     ws4.append(headers4)
@@ -877,7 +1335,7 @@ def export_laporan_excel(user: dict) -> tuple[Optional[bytes], str]:
         ts = l.waktu.astimezone() if l.waktu.tzinfo else l.waktu
         ws4.append([ts.strftime("%Y-%m-%d %H:%M:%S"), l.username, l.role, l.aktivitas])
 
-    for ws in (ws1, ws2, ws3, ws4):
+    for ws in (ws1, ws2, ws3, ws_kas_all, ws4):
         for col in ws.columns:
             max_len = max((len(str(cell.value or "")) for cell in col), default=10)
             ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 42)

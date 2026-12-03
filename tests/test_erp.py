@@ -423,7 +423,7 @@ def test_sap_flow_end_to_end(erp_env):
     xlsx_bytes, _ = services.export_laporan_excel(owner)
     assert xlsx_bytes is not None
     wb = load_workbook(io.BytesIO(xlsx_bytes))
-    assert wb.sheetnames == ["Laba Rugi Job Order", "Penawaran", "Pajak PPh 21", "Audit Log"]
+    assert wb.sheetnames == ["Laba Rugi Job Order", "Penawaran", "Pajak PPh 21", "Buku Kas", "Audit Log"]
     ws1 = wb["Laba Rugi Job Order"]
     assert ws1.cell(row=2, column=1).value == "PO/2026/001"
     assert ws1.cell(row=2, column=13).value == 7_500_000  # 10M - 2.5M HPP
@@ -533,3 +533,110 @@ def test_pdf_generation_with_logo_letterhead_and_unicode(erp_env):
 
     with pytest.raises(ValueError):
         pdf_gen.generate_dokumen_pdf(jo, "UNKNOWN")
+
+
+# --- 8. KAS HARIAN (STAF 1) & AKUNTANSI GLOBAL (STAF 2 / OWNER) ---
+def test_kas_harian_and_akuntansi_global(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # PPIC blocked from recording cash transactions
+    denied_ppic, _ = services.buat_transaksi_kas(
+        ppic,
+        {"jenis": "Pengeluaran", "kategori": "Operasional Harian", "keterangan": "Beli kopi", "nominal": 50_000},
+    )
+    assert denied_ppic is None
+
+    # Staf 1 records daily cash income & expense -> status Pending
+    tx1, msg1 = services.buat_transaksi_kas(
+        staf1,
+        {
+            "tanggal": "2026-12-01",
+            "jenis": "Pemasukan",
+            "kategori": "Pembayaran Klien / DP",
+            "metode_bayar": "Tunai / Kas",
+            "keterangan": "Terima kas awal operasional & DP tunai",
+            "nominal": 5_000_000,
+        },
+    )
+    assert tx1 is not None, msg1
+    assert tx1.sumber == "Kas Harian"
+    assert tx1.status_verifikasi == "Pending"
+
+    tx2, msg2 = services.buat_transaksi_kas(
+        staf1,
+        {
+            "tanggal": "2026-12-02",
+            "jenis": "Pengeluaran",
+            "kategori": "Pembelian Bahan/Material",
+            "metode_bayar": "Tunai / Kas",
+            "keterangan": "Beli plat besi dan baut",
+            "nominal": 1_250_000,
+        },
+    )
+    assert tx2 is not None, msg2
+
+    # Staf 1 cannot verify own transactions or export global accounting Excel
+    v_denied, _ = services.verifikasi_transaksi_kas(staf1, tx1.id)
+    assert v_denied is None
+    xls_denied, _ = services.export_akuntansi_global_excel(staf1)
+    assert xls_denied is None
+
+    # Staf 2 (Akuntansi Global) verifies tx1 and adds a bank transfer expense (auto-verified)
+    tx1_verif, _ = services.verifikasi_transaksi_kas(staf2, tx1.id)
+    assert tx1_verif is not None
+    assert tx1_verif.status_verifikasi == "Terverifikasi"
+    assert tx1_verif.diverifikasi_oleh == "staf 2"
+
+    # Once verified, Staf 1 cannot delete tx1, but can still delete pending tx2 if desired
+    del_verif_denied, _ = services.hapus_transaksi_kas(staf1, tx1.id)
+    assert not del_verif_denied
+
+    tx3, _ = services.buat_transaksi_kas(
+        staf2,
+        {
+            "tanggal": "2026-12-03",
+            "jenis": "Pengeluaran",
+            "kategori": "Pajak & Administrasi",
+            "metode_bayar": "Transfer Bank",
+            "keterangan": "Setor PPN & administrasi bank",
+            "nominal": 750_000,
+        },
+    )
+    assert tx3 is not None
+    assert tx3.sumber == "Akuntansi Global"
+    assert tx3.status_verifikasi == "Terverifikasi"
+
+    # Verify running balance (latest first in daftar_transaksi_kas)
+    rows = services.daftar_transaksi_kas("2026-12")
+    assert len(rows) == 3
+    assert rows[0]["id"] == tx3.id
+    assert rows[0]["saldo_berjalan"] == 3_000_000.0  # 5,000,000 - 1,250,000 - 750,000
+    assert rows[1]["saldo_berjalan"] == 3_750_000.0
+    assert rows[2]["saldo_berjalan"] == 5_000_000.0
+
+    # Verify global summary
+    summary = services.ringkasan_akuntansi_global("2026-12")
+    assert summary["total_pemasukan"] == 5_000_000.0
+    assert summary["total_pengeluaran"] == 2_000_000.0
+    assert summary["saldo_bersih"] == 3_000_000.0
+    assert summary["saldo_tunai"] == 3_750_000.0
+    assert summary["saldo_bank"] == -750_000.0
+    assert summary["pending_verifikasi"] == 1  # tx2 masih Pending
+
+    # Export Excel Akuntansi Global (allowed for Staf 2)
+    xlsx_bytes, _ = services.export_akuntansi_global_excel(staf2, "2026-12")
+    assert xlsx_bytes is not None
+    wb = load_workbook(io.BytesIO(xlsx_bytes))
+    assert wb.sheetnames == ["Ringkasan Keuangan", "Buku Kas & Jurnal", "Rekap Kategori", "Piutang & PO", "Pajak PPh 21"]
+
+    # Export PDF Buku Kas with PT Manna letterhead & logo
+    pdf_bytes = pdf_gen.generate_laporan_kas_pdf(rows, summary, judul="LAPORAN AKUNTANSI GLOBAL")
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert len(pdf_bytes) > 10_000
+
+    # Owner can delete verified entry
+    ok_owner_del, _ = services.hapus_transaksi_kas(owner, tx1.id)
+    assert ok_owner_del

@@ -38,6 +38,12 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - Upload **Gambar Kerja / Blueprint** (JPG/PNG, maks. 10 MB) dengan validasi ekstensi, magic bytes, sanitasi nama file, dan akses terproteksi login (`/uploads/{filename}`).
   - Pencatatan **DP & Pelunasan** dengan pembaruan status bayar otomatis (`Belum DP` → `DP Masuk` → `Lunas`).
   - Cetak **Surat Jalan PDF** (otomatis mengurangi `open_qty` di Schedule PPIC dan mengubah tahap menjadi `Selesai` saat sisa kirim `0`) serta **Invoice PDF**.
+- **Manajemen Akuntansi — Kas Harian (Staf 1 & Owner)**:
+  - Pencatatan pemasukan dan pengeluaran uang kas harian (tanggal, jenis, kategori, metode Tunai/Transfer Bank, referensi PO opsional, nominal, keterangan) dengan perhitungan **Saldo Berjalan** otomatis dan cetak **PDF Buku Kas Harian**.
+  - Transaksi Staf 1 masuk berstatus `Pending` untuk diverifikasi oleh Staf 2 / Owner.
+- **Manajemen Akuntansi Global (Staf 2 / Admin 2 & Owner)**:
+  - Konsolidasi seluruh catatan Kas Harian Staf 1, input **Jurnal Akuntansi Global**, antrean **Verifikasi / Rekonsiliasi** kas harian, pemisahan saldo **Tunai vs Transfer Bank**, **Rekap per Kategori**, **Monitoring Piutang PO (AR)**, HPP Aktual, dan Pajak PPh 21 dengan filter periode (`Semua` atau `YYYY-MM`).
+  - **Export Excel Akuntansi Global (`.xlsx`)** 5 sheet dan **Cetak PDF Laporan Akuntansi Global** dengan Kop Surat + Logo perusahaan.
 - **Schedule PPIC & Engineering**:
   - Melihat jadwal aktif, peringatan keterlambatan deadline, dan preview Gambar Kerja.
   - Memperbarui tahap produksi (`Antrean`, `Engineering`, `Produksi`, `QC`, `Selesai`) dan mencatat tambahan biaya bahan / **HPP Aktual**.
@@ -64,7 +70,9 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 | Dashboard (Laba Kotor) | Ya | Tidak | Tidak | Tidak |
 | Master Klien (Tambah / Lihat) | Ya | Ya | Ya | Tidak |
 | Penawaran, PPN/PPh 23 & PPh 21 | Ya | Tidak | Ya | Tidak |
+| Akuntansi Global (Verifikasi Kas, Jurnal, Rekap, Piutang, Export) | Ya | Tidak | Ya | Tidak |
 | PO Masuk, Pembayaran, Surat Jalan & Invoice | Ya | Ya | Tidak | Tidak |
+| Kas Harian (Pemasukan & Pengeluaran Kas Harian) | Ya | Ya | Tidak | Tidak |
 | Schedule PPIC, Gambar Kerja & Input HPP Aktual | Ya | Tidak | Tidak | Ya |
 | Laba/Rugi, Export Excel, Hapus PO, Kelola User & Audit Log | Ya | Tidak | Tidak | Tidak |
 

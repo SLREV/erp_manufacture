@@ -311,3 +311,90 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
     pdf.cell(70, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
     return bytes(pdf.output())
+
+
+def generate_laporan_kas_pdf(
+    transaksi_rows: list[dict],
+    ringkasan: dict,
+    judul: str = "LAPORAN AKUNTANSI & BUKU KAS",
+    company: Optional[models.CompanyProfile] = None,
+) -> bytes:
+    """Cetak PDF Buku Kas Harian / Laporan Akuntansi Global dengan Kop Surat & Logo perusahaan."""
+    profile = _resolve_company(company)
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+    _render_header(pdf, f"{judul} ({ringkasan.get('periode', 'Semua Periode')})", company=profile)
+
+    # Ringkasan Keuangan
+    pdf.set_fill_color(240, 244, 252)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(63, 7, f"Total Pemasukan: {_fmt_rp(ringkasan.get('total_pemasukan', 0))}", border=1, fill=True)
+    pdf.cell(63, 7, f"Total Pengeluaran: {_fmt_rp(ringkasan.get('total_pengeluaran', 0))}", border=1, fill=True)
+    pdf.cell(
+        64,
+        7,
+        f"Saldo Bersih: {_fmt_rp(ringkasan.get('saldo_bersih', 0))}",
+        border=1,
+        fill=True,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.set_font("Helvetica", "", 8.5)
+    pdf.cell(95, 6, f"Saldo Kas Tunai: {_fmt_rp(ringkasan.get('saldo_tunai', 0))}", border=1)
+    pdf.cell(
+        95,
+        6,
+        f"Saldo Transfer Bank: {_fmt_rp(ringkasan.get('saldo_bank', 0))}",
+        border=1,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+    )
+    pdf.ln(4)
+
+    # Tabel Buku Kas (kronologis)
+    pdf.set_fill_color(230, 235, 245)
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.cell(21, 7, "Tanggal", border=1, align="C", fill=True)
+    pdf.cell(32, 7, "Kategori", border=1, align="L", fill=True)
+    pdf.cell(57, 7, "Keterangan", border=1, align="L", fill=True)
+    pdf.cell(26, 7, "Pemasukan", border=1, align="R", fill=True)
+    pdf.cell(26, 7, "Pengeluaran", border=1, align="R", fill=True)
+    pdf.cell(28, 7, "Saldo", border=1, align="R", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    pdf.set_font("Helvetica", "", 8)
+    kronologis = list(reversed(transaksi_rows))
+    if not kronologis:
+        pdf.cell(190, 7, "Belum ada transaksi kas pada periode ini.", border=1, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    else:
+        for t in kronologis:
+            ket = _safe_text(t.get("keterangan", ""))
+            if len(ket) > 36:
+                ket = ket[:33] + "..."
+            kat = _safe_text(t.get("kategori", ""))
+            if len(kat) > 20:
+                kat = kat[:17] + "..."
+            pdf.cell(21, 6.5, _safe_text(t.get("tanggal_str", "")), border=1, align="C")
+            pdf.cell(32, 6.5, kat, border=1, align="L")
+            pdf.cell(57, 6.5, ket, border=1, align="L")
+            pdf.cell(26, 6.5, f"{t.get('pemasukan', 0):,.0f}" if t.get("pemasukan", 0) else "-", border=1, align="R")
+            pdf.cell(26, 6.5, f"{t.get('pengeluaran', 0):,.0f}" if t.get("pengeluaran", 0) else "-", border=1, align="R")
+            pdf.cell(
+                28,
+                6.5,
+                f"{t.get('saldo_berjalan', 0):,.0f}",
+                border=1,
+                align="R",
+                new_x=XPos.LMARGIN,
+                new_y=YPos.NEXT,
+            )
+
+    pdf.ln(10)
+    pdf.set_font("Helvetica", "", 9.5)
+    pdf.cell(95, 6, "Disiapkan Oleh,", border=0, align="C")
+    pdf.cell(95, 6, "Disetujui Oleh (Akuntansi / Owner),", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(16)
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C")
+    pdf.cell(95, 6, "( ________________________ )", border=0, align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+
+    return bytes(pdf.output())
