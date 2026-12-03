@@ -132,27 +132,44 @@ def login_page():
 
     company = services.get_company_profile()
     ui.query(".nicegui-content").classes("p-0 m-0")
-    bg_style = (
-        "background-image: linear-gradient(rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.45)), url('/login-bg');"
-        "background-size: cover; background-position: center; background-repeat: no-repeat;"
+    ambient_bg_style = (
+        "position: fixed; inset: 0; z-index: 0; "
+        "background-color: #a83308; "
+        "background-image: linear-gradient(rgba(15, 23, 42, 0.35), rgba(15, 23, 42, 0.50)), url('/login-bg'); "
+        "background-size: cover; background-position: center; background-repeat: no-repeat; "
+        "filter: blur(16px); transform: scale(1.08);"
     )
-    with ui.column().classes("w-full min-h-screen items-center justify-center p-4").style(bg_style):
-        with ui.card().classes(
-            "w-full max-w-sm p-8 shadow-2xl rounded-2xl bg-white/95 backdrop-blur-sm border border-white/60"
+    ui.element("div").style(ambient_bg_style)
+
+    with ui.element("div").classes(
+        "relative z-10 w-full min-h-screen flex items-center justify-center p-4 md:p-8"
+    ):
+        with ui.element("div").classes(
+            "w-full max-w-6xl flex flex-col lg:flex-row items-center justify-center gap-6"
         ):
-            ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
-            ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
-            ui.label("MANNA-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
-            ui.label("Management Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
-            u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
-            p_in = ui.input(
-                "Password",
-                password=True,
-                password_toggle_button=True,
-            ).classes("w-full mt-2").props("outlined dense")
-            u_in.on("keydown.enter", handle_login)
-            p_in.on("keydown.enter", handle_login)
-            ui.button("MASUK SISTEM", on_click=handle_login).classes("w-full mt-6 bg-blue-600 text-white font-bold")
+            # Panel gambar background penuh (utuh 100%, tidak terpotong / tidak zoom berlebihan)
+            with ui.element("div").classes("w-full lg:flex-1 flex items-center justify-center"):
+                ui.element("img").props('src="/login-bg" alt="PT MANNA Background"').classes(
+                    "w-full max-w-2xl max-h-[84vh] object-contain rounded-2xl shadow-2xl border-2 border-white/30"
+                )
+
+            # Kartu form login di sisi kanan (tetap bersih & kontras)
+            with ui.card().classes(
+                "w-full max-w-sm shrink-0 p-7 shadow-2xl rounded-2xl bg-white/95 backdrop-blur-md border border-white/60"
+            ):
+                ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
+                ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
+                ui.label("MANNA-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
+                ui.label("Management Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
+                u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
+                p_in = ui.input(
+                    "Password",
+                    password=True,
+                    password_toggle_button=True,
+                ).classes("w-full mt-2").props("outlined dense")
+                u_in.on("keydown.enter", handle_login)
+                p_in.on("keydown.enter", handle_login)
+                ui.button("MASUK SISTEM", on_click=handle_login).classes("w-full mt-6 bg-blue-600 text-white font-bold")
             ui.label("By Anjar.s").classes("text-xs text-gray-500 text-center w-full mb-4")
 
 # --- APLIKASI UTAMA ---
