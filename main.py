@@ -126,7 +126,7 @@ def login_page():
         with ui.card().classes("w-full max-w-sm p-8 shadow-xl rounded-2xl"):
             ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
             ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
-            ui.label("MINI-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
+            ui.label("MANNA-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
             ui.label("Management Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
             u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
             p_in = ui.input(
