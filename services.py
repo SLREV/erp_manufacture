@@ -177,9 +177,9 @@ def buat_user(
 
 
 def ubah_nama_user(actor: dict, target_user_id: int, nama_baru: str) -> tuple[Optional[User], str]:
-    """Ubah nama lengkap / nama sapaan operator (pemilik akun sendiri atau Owner)."""
-    if not actor or not actor.get("username"):
-        return None, "Sesi pengguna tidak valid."
+    """Ubah nama lengkap / nama sapaan operator (khusus Owner)."""
+    if not _has_role(actor, ("owner",)):
+        return None, "Akses ditolak: hanya Owner yang dapat mengubah nama pengguna."
 
     clean_nama = (nama_baru or "").strip()
     if len(clean_nama) < 2 or len(clean_nama) > 80:
@@ -189,9 +189,6 @@ def ubah_nama_user(actor: dict, target_user_id: int, nama_baru: str) -> tuple[Op
         target = session.get(User, target_user_id)
         if not target:
             return None, "Data pengguna tidak ditemukan."
-        is_self = actor.get("id") == target.id or actor.get("username") == target.username
-        if not is_self and not _has_role(actor, ("owner",)):
-            return None, "Akses ditolak: hanya Owner atau pemilik akun yang dapat mengubah nama."
         nama_lama = target.nama_lengkap
         target.nama_lengkap = clean_nama
         catat_log(

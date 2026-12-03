@@ -116,7 +116,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Direktur / Pemilik!")
             await user.should_see("Selamat bekerja!")
-            await user.should_see("Ubah Nama")
+            await user.should_not_see("Ubah Nama")
             await user.should_see("Laba Kotor (Omzet - HPP Aktual)")
             await user.should_see("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)")
 
@@ -163,6 +163,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("Laba/Rugi & Audit Log").click()
             await user.should_see("Laporan Laba/Rugi per Job Order & Audit Log")
             await user.should_see("Profil Perusahaan & Logo Kop Surat PDF")
+            await user.should_see("Edit Nama")
 
             # 5) Login as 'staf 1' (sales) -> PO Supplier, Rekap Piutang, Surat Jalan & Invoice, Kas Harian
             user.find("Logout").click()

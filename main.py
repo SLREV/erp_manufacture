@@ -201,25 +201,33 @@ def main_app():
     role = user.get("role", "")
     company = services.get_company_profile()
 
-    with ui.header().classes("bg-slate-900 text-white items-center justify-between px-6"):
-        with ui.row().classes("items-center gap-3"):
-            ui.image("/company-logo").classes("w-9 h-9 rounded-full bg-white p-0.5 object-contain")
-            ui.label(company.nama_perusahaan).classes("font-bold text-base")
-        with ui.row().classes("items-center gap-3"):
+    drawer_ref: dict = {}
+
+    with ui.header().classes("bg-slate-900 text-white items-center justify-between px-3 sm:px-6 gap-2"):
+        with ui.row().classes("items-center gap-2 sm:gap-3 min-w-0 flex-nowrap"):
+            ui.button(
+                icon="menu",
+                on_click=lambda: drawer_ref["el"].toggle() if "el" in drawer_ref else None,
+            ).props("flat dense round color=white").tooltip("Buka / Tutup Menu")
+            ui.image("/company-logo").classes("w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white p-0.5 object-contain shrink-0")
+            ui.label(company.nama_perusahaan).classes(
+                "font-bold text-sm sm:text-base truncate max-w-[150px] sm:max-w-xs md:max-w-md lg:max-w-none"
+            )
+        with ui.row().classes("items-center gap-1.5 sm:gap-3 shrink-0 flex-nowrap"):
             ui.badge(role.upper(), color="blue")
-            ui.label(user.get("nama", user.get("username", ""))).classes("text-sm")
+            ui.label(user.get("nama", user.get("username", ""))).classes("text-sm hidden md:inline truncate max-w-[180px]")
             ui.button(
                 "Password",
                 icon="key",
                 on_click=lambda: _open_change_password_dialog(user),
-            ).props("flat color=white size=sm")
+            ).props("flat color=white size=sm dense")
             ui.button(
                 "Logout",
                 icon="logout",
                 on_click=lambda: (app.storage.user.clear(), ui.navigate.to("/login")),
-            ).props("flat color=white size=sm")
+            ).props("flat color=white size=sm dense")
 
-    content_area = ui.column().classes("p-6 w-full max-w-7xl mx-auto")
+    content_area = ui.column().classes("p-3 sm:p-5 lg:p-6 w-full max-w-7xl mx-auto")
 
     page_permissions = {
         "dashboard": ("owner", "sales", "pajak", "ppic"),
@@ -266,7 +274,8 @@ def main_app():
             elif page_name == "owner_report":
                 tampil_modul_owner(user, render_page)
 
-    with ui.left_drawer(value=True).classes("bg-slate-50 border-r p-4"):
+    with ui.left_drawer(value=True).props("bordered breakpoint=1024").classes("bg-slate-50 p-4") as drawer:
+        drawer_ref["el"] = drawer
         ui.label("MODUL ERP").classes("text-xs font-bold text-gray-400 mb-2")
         ui.button(
             "Dashboard Utama",
@@ -370,52 +379,20 @@ def tampil_dashboard(role: str, user: dict, refresh_fn=None):
     sapaan, ikon_waktu = _sapaan_waktu_id()
 
     with ui.card().classes(
-        "w-full p-1 mb-3 rounded-xl shadow-md border-0 text-white"
-    ).style("background: linear-gradient(135deg, #6D7D8F 1%, #6EFB3F 100%, #0f172a 100%);"):
-        with ui.row().classes("w-full justify-between items-start flex-wrap gap-3"):
-            with ui.column().classes("gap-1"):
-                with ui.row().classes("items-center gap-2"):
-                    ui.icon(ikon_waktu).classes("text-amber-300 text-lg")
-                    ui.label(f"{sapaan} • {_tanggal_lengkap_id(today)}").classes(
-                        "text-xs font-semibold uppercase tracking-wider text-blue-200"
-                    )
-                ui.label(f"Selamat Datang, {user['nama']}!").classes(
-                    "text-2xl font-extrabold tracking-tight text-white"
+        "w-full p-4 sm:p-5 mb-4 rounded-xl shadow-md border-0 text-white"
+    ).style("background: linear-gradient(135deg, #1e293b 0%, #15803d 55%, #0f172a 100%);"):
+        with ui.column().classes("w-full gap-1"):
+            with ui.row().classes("items-center gap-2 flex-wrap"):
+                ui.icon(ikon_waktu).classes("text-amber-300 text-lg shrink-0")
+                ui.label(f"{sapaan} • {_tanggal_lengkap_id(today)}").classes(
+                    "text-xs font-semibold uppercase tracking-wider text-emerald-100"
                 )
-                ui.label(
-                    "Selamat bekerja! Semoga hari Anda lancar, produktif, dan penuh semangat."
-                ).classes("text-sm text-blue-100")
-
-            def open_edit_my_name():
-                with ui.dialog() as ndlg, ui.card().classes("p-5 w-96"):
-                    ui.label("Ubah Nama Sapaan Operator").classes("text-base font-bold text-slate-800")
-                    ui.label(
-                        f"Username login tetap '{user['username']}', hanya nama tampilan sapaan yang berubah."
-                    ).classes("text-xs text-slate-500 mb-2")
-                    nama_in = ui.input("Nama Operator / Nama Tampilan", value=user["nama"]).classes("w-full").props(
-                        "outlined dense autofocus"
-                    )
-
-                    def simpan_nama():
-                        updated, msg = services.ubah_nama_user(user, user["id"], nama_in.value or "")
-                        ui.notify(msg, type="positive" if updated else "negative")
-                        if updated:
-                            user["nama"] = updated.nama_lengkap
-                            stored = app.storage.user.get("user")
-                            if isinstance(stored, dict):
-                                stored["nama"] = updated.nama_lengkap
-                                app.storage.user["user"] = stored
-                            ndlg.close()
-                            ui.navigate.to("/")
-
-                    with ui.row().classes("w-full justify-end gap-2 mt-4"):
-                        ui.button("Batal", on_click=ndlg.close).props("flat")
-                        ui.button("Simpan Nama", icon="save", on_click=simpan_nama).props("color=primary")
-                ndlg.open()
-
-            #ui.button("Ubah Nama", icon="edit", on_click=open_edit_my_name).props(
-                "flat dense size=sm color=white"
-            #).classes("bg-white/10 hover:bg-white/20 px-3 py-1 rounded-lg")
+            ui.label(f"Selamat Datang, {user['nama']}!").classes(
+                "text-xl sm:text-2xl font-extrabold tracking-tight text-white break-words"
+            )
+            ui.label(
+                "Selamat bekerja! Semoga hari Anda lancar, produktif, dan penuh semangat."
+            ).classes("text-xs sm:text-sm text-emerald-50")
 
     with Session(models.engine) as session:
         all_po = session.exec(select(JobOrder)).all()
@@ -428,57 +405,73 @@ def tampil_dashboard(role: str, user: dict, refresh_fn=None):
     total_dp = sum(p.dp_masuk for p in all_po)
     total_hpp = sum(p.hpp_aktual for p in all_po)
 
-    with ui.row().classes("w-full gap-4 flex-wrap"):
-        with ui.card().classes("p-4 w-60 border-l-4 border-blue-600"):
-            ui.label("PO / Schedule Aktif").classes("text-xs text-gray-500")
-            ui.label(f"{len(aktif)} Order").classes("text-2xl font-bold")
-        with ui.card().classes("p-4 w-60 border-l-4 border-emerald-500"):
-            ui.label("PO Selesai Kirim").classes("text-xs text-gray-500")
-            ui.label(f"{len(selesai)} Order").classes("text-2xl font-bold")
-        with ui.card().classes("p-4 w-60 border-l-4 border-rose-500"):
-            ui.label("Melewati Deadline").classes("text-xs text-gray-500")
-            ui.label(f"{len(overdue)} Order").classes("text-2xl font-bold text-rose-600" if overdue else "text-2xl font-bold")
+    def _kpi_card(title: str, value: str, border_cls: str, icon_name: str, icon_cls: str, val_cls: str = "text-slate-900"):
+        with ui.card().classes(
+            f"w-full p-4 rounded-xl shadow-sm hover:shadow-md transition-shadow border-l-4 {border_cls}"
+        ):
+            with ui.row().classes("w-full items-start justify-between gap-2 flex-nowrap"):
+                with ui.column().classes("gap-1 min-w-0 flex-1"):
+                    ui.label(title).classes("text-xs font-medium text-gray-500 leading-snug")
+                    ui.label(value).classes(f"text-xl sm:text-2xl font-bold break-words {val_cls}")
+                ui.icon(icon_name).classes(f"text-2xl shrink-0 {icon_cls}")
+
+    with ui.element("div").classes("w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"):
+        _kpi_card("PO / Schedule Aktif", f"{len(aktif)} Order", "border-blue-600", "pending_actions", "text-blue-600")
+        _kpi_card("PO Selesai Kirim", f"{len(selesai)} Order", "border-emerald-500", "check_circle", "text-emerald-500")
+        _kpi_card(
+            "Melewati Deadline",
+            f"{len(overdue)} Order",
+            "border-rose-500",
+            "warning_amber",
+            "text-rose-500",
+            "text-rose-600" if overdue else "text-slate-900",
+        )
 
         # Data harga/omzet & penawaran hanya untuk non-PPIC
         if role in ("owner", "sales", "pajak"):
-            with ui.card().classes("p-4 w-60 border-l-4 border-amber-500"):
-                ui.label("Penawaran Status Open").classes("text-xs text-gray-500")
-                ui.label(f"{len(open_sq)} Dokumen").classes("text-2xl font-bold")
-            with ui.card().classes("p-4 w-64 border-l-4 border-indigo-600"):
-                ui.label("Total Nilai PO").classes("text-xs text-gray-500")
-                ui.label(f"Rp {total_omzet:,.0f}").classes("text-2xl font-bold")
-            with ui.card().classes("p-4 w-64 border-l-4 border-cyan-600"):
-                ui.label("Total Pembayaran Masuk").classes("text-xs text-gray-500")
-                ui.label(f"Rp {total_dp:,.0f}").classes("text-2xl font-bold")
+            _kpi_card("Penawaran Status Open", f"{len(open_sq)} Dokumen", "border-amber-500", "request_quote", "text-amber-500")
+            _kpi_card("Total Nilai PO", f"Rp {total_omzet:,.0f}", "border-indigo-600", "payments", "text-indigo-600")
+            _kpi_card("Total Pembayaran Masuk", f"Rp {total_dp:,.0f}", "border-cyan-600", "account_balance_wallet", "text-cyan-600")
         if role == "owner":
-            with ui.card().classes("p-4 w-64 border-l-4 border-emerald-700"):
-                ui.label("Laba Kotor (Omzet - HPP Aktual)").classes("text-xs text-gray-500")
-                laba = total_omzet - total_hpp
-                color_cls = "text-emerald-700" if laba >= 0 else "text-rose-700"
-                ui.label(f"Rp {laba:,.0f}").classes(f"text-2xl font-bold {color_cls}")
+            laba = total_omzet - total_hpp
+            color_cls = "text-emerald-700" if laba >= 0 else "text-rose-700"
+            _kpi_card(
+                "Laba Kotor (Omzet - HPP Aktual)",
+                f"Rp {laba:,.0f}",
+                "border-emerald-700",
+                "trending_up",
+                "text-emerald-700" if laba >= 0 else "text-rose-700",
+                color_cls,
+            )
 
     if overdue:
-        with ui.card().classes("w-full mt-6 p-4 bg-rose-50 border border-rose-200"):
-            ui.label("Peringatan PO Melewati Deadline").classes("font-bold text-rose-700 mb-2")
+        with ui.card().classes("w-full mt-5 p-4 rounded-xl bg-rose-50 border border-rose-200"):
+            with ui.row().classes("items-center gap-2 mb-2"):
+                ui.icon("error_outline", color="red")
+                ui.label("Peringatan PO Melewati Deadline").classes("font-bold text-rose-700")
             for p in overdue:
                 ui.label(
                     f"- {p.no_po} | {p.nama_klien} | {p.deskripsi_jasa} "
                     f"(Deadline: {p.deadline.strftime('%d-%m-%Y')}, Sisa: {p.open_qty}/{p.qty_order}, Tahap: {p.stage_ppic})"
-                ).classes("text-sm text-rose-800")
+                ).classes("text-xs sm:text-sm text-rose-800 break-words")
 
     if role == "owner":
         lan_urls = services.get_lan_urls()
-        with ui.card().classes("w-full mt-6 p-4 bg-blue-50 border border-blue-200"):
-            with ui.row().classes("items-center gap-2 mb-1"):
+        with ui.card().classes("w-full mt-5 p-4 rounded-xl bg-blue-50 border border-blue-200"):
+            with ui.row().classes("items-center gap-2 mb-1 flex-wrap"):
                 ui.icon("lan", color="primary")
-                ui.label("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)").classes("font-bold text-blue-900")
+                ui.label("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)").classes(
+                    "font-bold text-sm sm:text-base text-blue-900"
+                )
             ui.label(
                 "Buka alamat di bawah ini dari browser Chrome/Edge pada komputer Staf 1, Staf 2, atau PPIC "
                 "dalam jaringan Wi-Fi / LAN yang sama:"
             ).classes("text-xs text-slate-700 mb-2")
             for url in lan_urls:
-                with ui.row().classes("items-center gap-2 mb-1"):
-                    ui.label(url).classes("font-mono text-sm font-bold text-blue-800 bg-white px-3 py-1 rounded border")
+                with ui.row().classes("items-center gap-2 mb-1 flex-wrap"):
+                    ui.label(url).classes(
+                        "font-mono text-xs sm:text-sm font-bold text-blue-800 bg-white px-3 py-1 rounded border break-all"
+                    )
                     ui.button(
                         "Salin Link",
                         icon="content_copy",
@@ -3255,10 +3248,7 @@ def tampil_modul_owner(user: dict, refresh_fn):
                             if upd:
                                 if target_u.id == user.get("id"):
                                     user["nama"] = upd.nama_lengkap
-                                    stored = app.storage.user.get("user")
-                                    if isinstance(stored, dict):
-                                        stored["nama"] = upd.nama_lengkap
-                                        app.storage.user["user"] = stored
+                                    app.storage.user["nama"] = upd.nama_lengkap
                                 udlg.close()
                                 refresh_fn("owner_report")
 
