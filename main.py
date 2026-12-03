@@ -13,6 +13,7 @@ import services
 from models import (
     AuditLog,
     Customer,
+    DEFAULT_COMPANY_NAME,
     JobOrder,
     PajakPPh21,
     SalesQuotation,
@@ -25,6 +26,16 @@ from models import (
 )
 
 init_database()
+
+
+# --- Endpoint Logo Perusahaan (untuk Halaman Login, Header & Preview Profil) ---
+@app.get("/company-logo")
+async def serve_company_logo():
+    profile = services.get_company_profile()
+    logo_path = models.resolve_company_logo_path(profile)
+    if not logo_path or not logo_path.is_file():
+        raise HTTPException(status_code=404, detail="Logo perusahaan tidak ditemukan")
+    return FileResponse(logo_path, headers={"Cache-Control": "no-cache"})
 
 
 # --- Endpoint Aman untuk Gambar Kerja (Wajib Login & Bebas Path Traversal) ---
@@ -104,10 +115,12 @@ def login_page():
         else:
             ui.notify("Username atau Password salah!", type="negative")
 
+    company = services.get_company_profile()
     with ui.column().classes("w-full min-h-screen items-center justify-center bg-slate-100 p-4"):
         with ui.card().classes("w-full max-w-sm p-8 shadow-xl rounded-2xl"):
-            ui.icon("precision_manufacturing", size="48px").classes("text-blue-600 self-center")
-            ui.label("MINI-ERP MANUFAKTUR").classes("text-xl font-bold text-center w-full mt-2")
+            ui.image("/company-logo").classes("w-24 h-24 self-center object-contain")
+            ui.label(company.nama_perusahaan).classes("text-base font-bold text-center w-full mt-2 text-slate-800")
+            ui.label("MINI-ERP MANUFAKTUR").classes("text-sm font-semibold text-blue-700 text-center w-full")
             ui.label("Sistem Job Order, Pajak & Produksi").classes("text-xs text-gray-500 text-center w-full mb-4")
             u_in = ui.input("Username").classes("w-full").props("outlined dense autofocus")
             p_in = ui.input(
@@ -129,11 +142,12 @@ def main_app():
 
     user = dict(app.storage.user)
     role = user.get("role", "")
+    company = services.get_company_profile()
 
     with ui.header().classes("bg-slate-900 text-white items-center justify-between px-6"):
         with ui.row().classes("items-center gap-3"):
-            ui.icon("precision_manufacturing", size="26px").classes("text-blue-400")
-            ui.label("ERP JOB ORDER (SAP-FLOW)").classes("font-bold text-lg")
+            ui.image("/company-logo").classes("w-9 h-9 rounded-full bg-white p-0.5 object-contain")
+            ui.label(company.nama_perusahaan).classes("font-bold text-base")
         with ui.row().classes("items-center gap-3"):
             ui.badge(role.upper(), color="blue")
             ui.label(user.get("nama", user.get("username", ""))).classes("text-sm")
@@ -945,6 +959,62 @@ def tampil_modul_owner(user: dict, refresh_fn):
 
                 ui.button("Hapus PO", icon="delete", color="red", on_click=confirm_delete_po).props("size=xs flat")
 
+    # Profil Perusahaan & Kop Surat PDF
+    company = services.get_company_profile()
+    with ui.expansion("Profil Perusahaan & Logo Kop Surat PDF", icon="business").classes("w-full bg-white shadow mt-6"):
+        with ui.row().classes("w-full items-start gap-6 flex-wrap"):
+            with ui.column().classes("items-center gap-2"):
+                ui.image("/company-logo").classes("w-24 h-24 rounded-lg border p-1 object-contain bg-slate-50")
+
+                async def handle_logo_upload(e):
+                    if hasattr(e, "file"):
+                        orig_name = e.file.name
+                        raw_bytes = await e.file.read()
+                    else:
+                        orig_name = e.name
+                        raw_bytes = e.content.read()
+                    saved, msg = services.simpan_logo_perusahaan(user, orig_name or "", raw_bytes)
+                    ui.notify(msg, type="positive" if saved else "negative")
+                    if saved:
+                        refresh_fn("owner_report")
+
+                ui.upload(
+                    label="Ganti Logo (PNG/JPG)",
+                    on_upload=handle_logo_upload,
+                    auto_upload=True,
+                    max_file_size=services.MAX_UPLOAD_BYTES,
+                ).props('accept=".jpg,.jpeg,.png" flat bordered').classes("w-60")
+
+            with ui.column().classes("flex-1 min-w-[280px] gap-2"):
+                comp_nama = ui.input("Nama Perusahaan", value=company.nama_perusahaan).classes("w-full").props("outlined dense")
+                comp_alamat = ui.textarea("Alamat Lengkap (Kop Surat PDF)", value=company.alamat).classes("w-full").props("outlined dense rows=2")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    comp_telp = ui.input("Telepon", value=company.telepon).classes("w-48").props("outlined dense")
+                    comp_email = ui.input("Email", value=company.email).classes("w-56").props("outlined dense")
+                    comp_npwp = ui.input("NPWP Perusahaan", value=company.npwp).classes("w-56").props("outlined dense")
+                comp_bank = ui.input(
+                    "Info Rekening Bank (tampil di Invoice PDF)",
+                    value=company.rekening_bank,
+                ).classes("w-full").props("outlined dense")
+
+                def simpan_profil():
+                    updated, msg = services.update_company_profile(
+                        user,
+                        {
+                            "nama_perusahaan": comp_nama.value or "",
+                            "alamat": comp_alamat.value or "",
+                            "telepon": comp_telp.value or "",
+                            "email": comp_email.value or "",
+                            "npwp": comp_npwp.value or "",
+                            "rekening_bank": comp_bank.value or "",
+                        },
+                    )
+                    ui.notify(msg, type="positive" if updated else "negative")
+                    if updated:
+                        refresh_fn("owner_report")
+
+                ui.button("Simpan Profil Perusahaan", icon="save", on_click=simpan_profil).classes("mt-2 bg-blue-600 text-white")
+
     # Manajemen Pengguna
     with ui.expansion("Manajemen Pengguna (Tambah Staf)", icon="group_add").classes("w-full bg-white shadow mt-6"):
         with ui.row().classes("w-full gap-2 flex-wrap"):
@@ -1002,7 +1072,7 @@ if __name__ in {"__main__", "__mp_main__"}:
     ui.run(
         host=os.environ.get("ERP_HOST", "0.0.0.0"),
         port=int(os.environ.get("ERP_PORT", "8080")),
-        title="Mini-ERP Manufaktur",
+        title=f"Mini-ERP | {DEFAULT_COMPANY_NAME}",
         storage_secret=get_storage_secret(),
         reload=False,
         show=os.environ.get("ERP_OPEN_BROWSER", "0") == "1",

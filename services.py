@@ -7,13 +7,17 @@ from typing import Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 import models
 from models import (
     AuditLog,
+    CompanyProfile,
     Customer,
+    DEFAULT_COMPANY_ADDRESS,
+    DEFAULT_COMPANY_NAME,
     JobOrder,
     PajakPPh21,
     SalesQuotation,
@@ -102,8 +106,8 @@ def buat_user(
     clean_nama = (nama_lengkap or "").strip()
     if not clean_username or not clean_nama:
         return None, "Username dan Nama Lengkap wajib diisi."
-    if not re.match(r"^[A-Za-z0-9_.-]{3,32}$", clean_username):
-        return None, "Username harus 3-32 karakter (huruf, angka, _, ., -)."
+    if not re.match(r"^[A-Za-z0-9_ .-]{3,32}$", clean_username):
+        return None, "Username harus 3-32 karakter (huruf, angka, spasi, _, ., -)."
     if not password or len(password) < 4:
         return None, "Password minimal 4 karakter."
     if role not in VALID_ROLES:
@@ -127,6 +131,117 @@ def buat_user(
         except IntegrityError:
             session.rollback()
             return None, f"Username '{clean_username}' sudah terdaftar."
+
+
+# --- PROFIL PERUSAHAAN & LOGO KOP SURAT PDF ---
+def get_company_profile() -> CompanyProfile:
+    """Ambil profil perusahaan aktif (otomatis buat default bila belum ada)."""
+    with Session(models.engine) as session:
+        profile = session.exec(select(CompanyProfile)).first()
+        if not profile:
+            profile = CompanyProfile(
+                nama_perusahaan=DEFAULT_COMPANY_NAME,
+                alamat=DEFAULT_COMPANY_ADDRESS,
+            )
+            session.add(profile)
+            session.commit()
+            session.refresh(profile)
+        return profile
+
+
+def update_company_profile(user: dict, data: dict) -> tuple[Optional[CompanyProfile], str]:
+    if not _has_role(user, ("owner",)):
+        return None, "Akses ditolak: hanya Owner yang dapat mengubah Profil Perusahaan."
+
+    nama = str(data.get("nama_perusahaan", "")).strip()
+    alamat = str(data.get("alamat", "")).strip()
+    if not nama or not alamat:
+        return None, "Nama Perusahaan dan Alamat wajib diisi."
+
+    with Session(models.engine) as session:
+        profile = session.exec(select(CompanyProfile)).first()
+        if not profile:
+            profile = CompanyProfile()
+            session.add(profile)
+
+        profile.nama_perusahaan = nama
+        profile.alamat = alamat
+        profile.telepon = str(data.get("telepon", "")).strip()
+        profile.email = str(data.get("email", "")).strip()
+        profile.npwp = str(data.get("npwp", "")).strip()
+        profile.rekening_bank = str(data.get("rekening_bank", "")).strip()
+
+        catat_log(session, user, f"OWNER memperbarui Profil Perusahaan ({profile.nama_perusahaan})")
+        session.commit()
+        session.refresh(profile)
+        return profile, "Profil Perusahaan berhasil disimpan."
+
+
+def simpan_logo_perusahaan(
+    user: dict,
+    original_name: str,
+    content: bytes,
+    upload_dir: Optional[str] = None,
+) -> tuple[Optional[str], str]:
+    """Upload & optimasi ukuran logo perusahaan (PNG/JPG) agar export PDF tetap ringan."""
+    if not _has_role(user, ("owner",)):
+        return None, "Akses ditolak: hanya Owner yang dapat mengganti logo perusahaan."
+    if not original_name or not content:
+        return None, "File logo kosong."
+    if len(content) > MAX_UPLOAD_BYTES:
+        return None, "Ukuran logo maksimal 10 MB."
+
+    ext = Path(os.path.basename(original_name)).suffix.lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        return None, "Format logo harus JPG, JPEG, atau PNG."
+    if not _is_valid_image_bytes(ext, content):
+        return None, "Isi file bukan gambar JPG/PNG yang valid."
+
+    try:
+        with Image.open(io.BytesIO(content)) as img:
+            img.thumbnail((600, 600))
+            out_buf = io.BytesIO()
+            if ext == ".png":
+                img.convert("RGBA").save(out_buf, format="PNG", optimize=True)
+                target_ext = ".png"
+            else:
+                img.convert("RGB").save(out_buf, format="JPEG", quality=90, optimize=True)
+                target_ext = ".jpg"
+            optimized_bytes = out_buf.getvalue()
+    except (UnidentifiedImageError, OSError):
+        return None, "File gambar rusak atau tidak dapat dibaca."
+
+    target_dir = Path(upload_dir or models.UPLOAD_DIR).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = f"company_logo{target_ext}"
+    dest = (target_dir / filename).resolve()
+    if not dest.is_relative_to(target_dir):
+        return None, "Nama file tidak valid."
+
+    for other_ext in ALLOWED_IMAGE_EXTS:
+        other_path = (target_dir / f"company_logo{other_ext}").resolve()
+        if other_path != dest and other_path.is_relative_to(target_dir) and other_path.exists():
+            try:
+                other_path.unlink()
+            except OSError:
+                pass
+
+    dest.write_bytes(optimized_bytes)
+
+    with Session(models.engine) as session:
+        profile = session.exec(select(CompanyProfile)).first()
+        if not profile:
+            profile = CompanyProfile(
+                nama_perusahaan=DEFAULT_COMPANY_NAME,
+                alamat=DEFAULT_COMPANY_ADDRESS,
+            )
+            session.add(profile)
+        profile.logo_filename = filename
+        catat_log(session, user, f"OWNER memperbarui logo perusahaan ({filename})")
+        session.commit()
+
+    return filename, "Logo perusahaan berhasil diperbarui!"
 
 
 # --- MASTER BUSINESS PARTNER (KLIEN) ---

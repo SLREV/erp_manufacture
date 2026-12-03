@@ -9,7 +9,7 @@ import services
 
 
 def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
-    """Simulate real browser user interactions across login, all 6 modules, and PPIC price-hiding."""
+    """Simulate real browser user interactions across login, all 6 modules, staf 1/2, and PPIC price-hiding."""
     db_file = tmp_path / "ui_test.db"
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -23,7 +23,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
     models.init_database(test_engine)
 
-    # Seed one customer, one quotation, one PO, and one PPh21 record so every table & card renders populated data
+    # Seed one customer, one quotation, one PO, and one PPh21 record
     owner = services.login_user("owner", "123")
     services.buat_customer(owner, {"kode_klien": "CL-UI", "nama_perusahaan": "PT UI Test"})
     services.buat_penawaran(
@@ -69,9 +69,9 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
                     elif lbl == "Password":
                         inp.set_value(password_val)
 
-            # 1) Unauthenticated visit to / redirects to /login
+            # 1) Unauthenticated visit to / redirects to /login showing PT MANNA branding
             await user.open("/")
-            await user.should_see("MINI-ERP MANUFAKTUR")
+            await user.should_see("PT MANNA ENGINEERING TEKNIK INDONESIA")
 
             # 2) Failed login shows error notification
             await user.open("/login")
@@ -101,10 +101,28 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Laba/Rugi & Audit Log").click()
             await user.should_see("Laporan Laba/Rugi per Job Order & Audit Log")
+            await user.should_see("Profil Perusahaan & Logo Kop Surat PDF")
 
-            # 5) Logout & login as PPIC -> verify selling prices are NOT exposed
+            # 5) Login as 'staf 1' (sales) & 'staf 2' (pajak)
             user.find("Logout").click()
-            await user.should_see("MINI-ERP MANUFAKTUR")
+            await user.should_see("MASUK SISTEM")
+            set_login_fields("staf 1", "123")
+            user.find("MASUK SISTEM").click()
+            await user.should_see("Selamat Datang, Staf 1 - Admin Penjualan")
+            await user.should_see("PO Masuk & Surat Jalan")
+            await user.should_not_see("Penawaran & Pajak")
+
+            user.find("Logout").click()
+            await user.should_see("MASUK SISTEM")
+            set_login_fields("staf 2", "123")
+            user.find("MASUK SISTEM").click()
+            await user.should_see("Selamat Datang, Staf 2 - Admin Pajak")
+            await user.should_see("Penawaran & Pajak")
+            await user.should_not_see("PO Masuk & Surat Jalan")
+
+            # 6) Logout & login as PPIC -> verify selling prices are NOT exposed
+            user.find("Logout").click()
+            await user.should_see("MASUK SISTEM")
 
             set_login_fields("ppic", "123")
             user.find("MASUK SISTEM").click()

@@ -1,6 +1,9 @@
-# Mini-ERP Manufaktur (SAP-Flow)
+# Mini-ERP Manufaktur — PT MANNA ENGINEERING TEKNIK INDONESIA
 
-Aplikasi Mini-ERP berbasis web untuk perusahaan jasa manufaktur / job order menggunakan **Python**, **NiceGUI**, **SQLModel (SQLite WAL)**, **FPDF2**, dan **OpenPyXL**.
+Aplikasi Mini-ERP berbasis web untuk **PT MANNA ENGINEERING TEKNIK INDONESIA** menggunakan **Python**, **NiceGUI**, **SQLModel (SQLite WAL)**, **FPDF2**, dan **OpenPyXL**.
+
+> **Alamat Perusahaan Default (Kop Surat PDF):**  
+> JL. GALAXI RAYA, RUKO TAMAN GALAXI BLOK B 289 B, JAKASETIA, RT.003/RW.010, BEKASI SELATAN, KOTA BEKASI, JAWA BARAT 17147
 
 Dirancang ringan untuk dijalankan langsung lewat Python maupun dibungkus menjadi `.exe` (PyInstaller) pada jaringan lokal (LAN) multi-komputer.
 
@@ -39,9 +42,10 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - Melihat jadwal aktif, peringatan keterlambatan deadline, dan preview Gambar Kerja.
   - Memperbarui tahap produksi (`Antrean`, `Engineering`, `Produksi`, `QC`, `Selesai`) dan mencatat tambahan biaya bahan / **HPP Aktual**.
   - **Tanpa akses harga jual / nilai PO** untuk menjaga kerahasiaan komersial.
-- **Laporan Owner & Audit Trail**:
+- **Laporan Owner, Profil Perusahaan & Audit Trail**:
   - Laporan Laba/Rugi per Job Order (`Nilai PO - HPP Aktual`).
   - **Export Laporan Excel (`.xlsx`)** berisi 4 sheet: *Laba Rugi Job Order*, *Penawaran*, *Pajak PPh 21*, dan *Audit Log*.
+  - **Profil Perusahaan & Kop Surat PDF**: Ubah nama perusahaan, alamat, telepon, email, NPWP, info rekening bank (tampil di Invoice), serta ganti logo perusahaan (otomatis terpasang pada PDF Penawaran, Surat Jalan, dan Invoice tanpa perlu build ulang `.exe`).
   - Hapus PO dengan dialog konfirmasi (termasuk pembersihan gambar kerja terkait).
   - Manajemen pengguna (tambah staf baru) & **Audit Log** yang dapat dicari.
 - **Keamanan**:
@@ -70,10 +74,12 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 
 ```text
 erp_manufacture/
-├── main.py             # Aplikasi web NiceGUI, routing, auth guard, dan endpoint /uploads aman
+├── assets/
+│   └── logo_manna.png  # Logo default perusahaan (Kop Surat PDF, Login & Header)
+├── main.py             # Aplikasi web NiceGUI, routing, auth guard, /company-logo & /uploads aman
 ├── models.py           # Konfigurasi DB (SQLite WAL), hashing PBKDF2, model SQLModel, & migrasi ringan
-├── services.py         # Logika bisnis, validasi, RBAC, upload aman, dan export Excel (openpyxl)
-├── pdf_gen.py          # Generator PDF (Penawaran, Surat Jalan, Invoice) berbasis fpdf2 (Unicode-safe)
+├── services.py         # Logika bisnis, validasi, RBAC, profil perusahaan, upload aman, & export Excel
+├── pdf_gen.py          # Generator PDF (Kop Surat Logo + Alamat: Penawaran, Surat Jalan, Invoice)
 ├── requirements.txt    # Dependensi Python
 ├── pytest.ini          # Konfigurasi pytest
 └── tests/
@@ -121,8 +127,8 @@ Saat database pertama kali dibuat, sistem otomatis membuat 4 akun awal dengan pa
 | Username | Password Awal | Role | Keterangan |
 |---|---|---|---|
 | `owner` | `123` | `owner` | Direktur / Pemilik |
-| `sales` | `123` | `sales` | Staf Admin Penjualan |
-| `pajak` | `123` | `pajak` | Staf Admin Pajak |
+| `staf 1` | `123` | `sales` | Staf 1 - Admin Penjualan |
+| `staf 2` | `123` | `pajak` | Staf 2 - Admin Pajak |
 | `ppic` | `123` | `ppic` | Staf Engineering & PPIC |
 
 > **Penting:** Segera ganti password akun default melalui tombol **Password** di pojok kanan atas setelah login pertama di lingkungan produksi.
@@ -157,6 +163,7 @@ Untuk membuat executable Windows yang ringan:
 
 ```powershell
 pyinstaller --noconfirm --onedir --name "MiniERP_Manufaktur" ^
+  --add-data "assets;assets" ^
   --add-data ".venv\Lib\site-packages\nicegui;nicegui" ^
   --exclude-module pytest ^
   --exclude-module _pytest ^
