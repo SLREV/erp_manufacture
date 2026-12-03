@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import socket
 from datetime import date
 from pathlib import Path
 from typing import Optional
@@ -41,6 +42,41 @@ _PERIODE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 def _has_role(user: Optional[dict], allowed_roles: tuple[str, ...]) -> bool:
     return bool(user and user.get("role") in allowed_roles)
+
+
+def get_lan_ips() -> list[str]:
+    """Deteksi alamat IPv4 LAN Komputer Induk secara ringan tanpa dependensi tambahan."""
+    ips: list[str] = []
+
+    # Metode 1: Deteksi interface outbound utama (tanpa mengirim paket ke internet)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            primary_ip = s.getsockname()[0]
+            if primary_ip and not primary_ip.startswith(("127.", "169.254.")):
+                ips.append(primary_ip)
+    except OSError:
+        pass
+
+    # Metode 2: Cek seluruh IPv4 dari hostname lokal
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith(("127.", "169.254.")) and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+
+    return ips
+
+
+def get_lan_urls(port: Optional[int] = None) -> list[str]:
+    """Kembalikan daftar URL akses LAN (mis. http://192.168.1.10:8080) untuk komputer Staf 1/2/PPIC."""
+    actual_port = port if port is not None else int(os.environ.get("ERP_PORT", "8080"))
+    urls = [f"http://{ip}:{actual_port}" for ip in get_lan_ips()]
+    if not urls:
+        urls.append(f"http://localhost:{actual_port}")
+    return urls
 
 
 def catat_log(session: Session, user: dict, pesan: str) -> None:

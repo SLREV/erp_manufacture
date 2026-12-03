@@ -309,6 +309,32 @@ def tampil_dashboard(role: str, user: dict):
                     f"(Deadline: {p.deadline.strftime('%d-%m-%Y')}, Sisa: {p.open_qty}/{p.qty_order}, Tahap: {p.stage_ppic})"
                 ).classes("text-sm text-rose-800")
 
+    if role == "owner":
+        lan_urls = services.get_lan_urls()
+        with ui.card().classes("w-full mt-6 p-4 bg-blue-50 border border-blue-200"):
+            with ui.row().classes("items-center gap-2 mb-1"):
+                ui.icon("lan", color="primary")
+                ui.label("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)").classes("font-bold text-blue-900")
+            ui.label(
+                "Buka alamat di bawah ini dari browser Chrome/Edge pada komputer Staf 1, Staf 2, atau PPIC "
+                "dalam jaringan Wi-Fi / LAN yang sama:"
+            ).classes("text-xs text-slate-700 mb-2")
+            for url in lan_urls:
+                with ui.row().classes("items-center gap-2 mb-1"):
+                    ui.label(url).classes("font-mono text-sm font-bold text-blue-800 bg-white px-3 py-1 rounded border")
+                    ui.button(
+                        "Salin Link",
+                        icon="content_copy",
+                        on_click=lambda u=url: (
+                            ui.clipboard.write(u),
+                            ui.notify(f"Alamat {u} disalin ke clipboard!", type="positive"),
+                        ),
+                    ).props("size=xs flat color=primary")
+            ui.label(
+                "Jika komputer staf belum bisa membuka link di atas, jalankan 'buka_firewall_lan.bat' "
+                "(Klik Kanan -> Run as Administrator) 1x di Komputer Induk."
+            ).classes("text-[11px] text-slate-600 mt-1")
+
 
 # --- 2. MASTER KLIEN (CUSTOMER) ---
 def tampil_modul_klien(user: dict, refresh_fn):
@@ -1428,9 +1454,19 @@ def tampil_modul_owner(user: dict, refresh_fn):
 
 
 if __name__ in {"__main__", "__mp_main__"}:
+    host = os.environ.get("ERP_HOST", "0.0.0.0")
+    port = int(os.environ.get("ERP_PORT", "8080"))
+    lan_urls = services.get_lan_urls(port)
+    print("=" * 64)
+    print(f"MINI-ERP {DEFAULT_COMPANY_NAME}")
+    print(f"Akses di Komputer Induk     : http://localhost:{port}")
+    for u in lan_urls:
+        print(f"Akses Staf 1 / Staf 2 / PPIC: {u}")
+    print("=" * 64)
+
     ui.run(
-        host=os.environ.get("ERP_HOST", "0.0.0.0"),
-        port=int(os.environ.get("ERP_PORT", "8080")),
+        host=host,
+        port=port,
         title=f"Mini-ERP | {DEFAULT_COMPANY_NAME}",
         storage_secret=get_storage_secret(),
         reload=False,

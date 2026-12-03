@@ -83,16 +83,18 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 ```text
 erp_manufacture/
 ├── assets/
-│   └── logo_manna.png  # Logo default perusahaan (Kop Surat PDF, Login & Header)
-├── main.py             # Aplikasi web NiceGUI, routing, auth guard, /company-logo & /uploads aman
-├── models.py           # Konfigurasi DB (SQLite WAL), hashing PBKDF2, model SQLModel, & migrasi ringan
-├── services.py         # Logika bisnis, validasi, RBAC, profil perusahaan, upload aman, & export Excel
-├── pdf_gen.py          # Generator PDF (Kop Surat Logo + Alamat: Penawaran, Surat Jalan, Invoice)
-├── requirements.txt    # Dependensi Python
-├── pytest.ini          # Konfigurasi pytest
+│   └── logo_manna.png       # Logo default perusahaan (Kop Surat PDF, Login & Header)
+├── buka_firewall_lan.bat    # Script 1-klik (Admin) buka port 8080 di Windows Firewall Komputer Induk
+├── jalankan_server_erp.bat  # Script 1-klik jalankan server ERP + tampilkan IP LAN untuk Staf 1/2/PPIC
+├── main.py                  # Aplikasi web NiceGUI, routing, auth guard, /company-logo & /uploads aman
+├── models.py                # Konfigurasi DB (SQLite WAL), hashing PBKDF2, model SQLModel, & migrasi ringan
+├── services.py              # Logika bisnis, validasi, RBAC, profil perusahaan, kas & akuntansi, export Excel
+├── pdf_gen.py               # Generator PDF (Kop Surat Logo + Alamat: Penawaran, Surat Jalan, Invoice, Kas)
+├── requirements.txt         # Dependensi Python
+├── pytest.ini               # Konfigurasi pytest
 └── tests/
-    ├── test_erp.py     # Unit & integration test (auth, DB migration, RBAC, alur ERP, PDF, Excel, upload)
-    └── test_ui.py      # Simulasi end-to-end antarmuka NiceGUI
+    ├── test_erp.py          # Unit & integration test (auth, DB migration, RBAC, alur ERP, PDF, Excel, upload)
+    └── test_ui.py           # Simulasi end-to-end antarmuka NiceGUI
 ```
 
 ---
@@ -118,13 +120,28 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 3. Menjalankan Aplikasi
+### 3. Menjalankan Aplikasi & Akses dari Komputer Staf 1, Staf 2, dan PPIC (LAN)
+
+**Di Komputer Induk (Windows — paling praktis):**
+1. *(Cukup 1x di awal)* Klik kanan **`buka_firewall_lan.bat`** → pilih **Run as Administrator** untuk membuka port `8080` pada Windows Firewall dan melihat alamat IP LAN Komputer Induk.
+2. Jalankan **`jalankan_server_erp.bat`** (atau `python main.py` / `MiniERP_Manufaktur.exe`).
+
+**Di Komputer Induk (Linux/macOS atau manual):**
 ```bash
 python main.py
 ```
-Secara default aplikasi berjalan di `http://0.0.0.0:8080`.
-- Akses di komputer server: `http://localhost:8080`
-- Akses dari komputer lain dalam 1 jaringan LAN: `http://<IP-KOMPUTER-INDUK>:8080`
+
+**Akses Aplikasi:**
+- Di Komputer Induk: `http://localhost:8080`
+- Di Komputer **Staf 1**, **Staf 2**, dan **PPIC** (dalam Wi-Fi / jaringan LAN yang sama): buka Chrome/Edge lalu ketik alamat IP Komputer Induk yang tampil di konsol atau kartu **Alamat Akses LAN** pada Dashboard Owner, contoh:
+  ```text
+  http://192.168.1.10:8080
+  ```
+  - Staf 1 login dengan username **`staf 1`** (password awal `123`)
+  - Staf 2 login dengan username **`staf 2`** (password awal `123`)
+  - PPIC login dengan username **`ppic`** (password awal `123`)
+
+> **Tips LAN:** Atur Wi-Fi/Ethernet Komputer Induk ke **Private Network** dan gunakan *DHCP Reservation* pada router kantor agar IP Komputer Induk tidak berubah setelah restart.
 
 ---
 

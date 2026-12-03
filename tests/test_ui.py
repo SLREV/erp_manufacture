@@ -84,6 +84,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Direktur / Pemilik")
             await user.should_see("Laba Kotor (Omzet - HPP Aktual)")
+            await user.should_see("Alamat Akses LAN (Untuk Komputer Staf 1, Staf 2 & PPIC)")
 
             # 4) Visit every module in drawer as owner
             user.find("Master Klien").click()

@@ -640,3 +640,12 @@ def test_kas_harian_and_akuntansi_global(erp_env):
     # Owner can delete verified entry
     ok_owner_del, _ = services.hapus_transaksi_kas(owner, tx1.id)
     assert ok_owner_del
+
+
+def test_get_lan_urls_format():
+    urls = services.get_lan_urls(8080)
+    assert len(urls) >= 1
+    for url in urls:
+        assert url.startswith("http://")
+        assert url.endswith(":8080")
+        assert "169.254." not in url
