@@ -51,11 +51,34 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
         {
             "no_po": "PO-UI-1",
             "nama_klien": "PT UI Test",
-            "deskripsi_jasa": "CNC Shaft",
-            "qty_order": 5,
-            "harga_satuan": 1_234_567,
+            "items": [
+                {
+                    "nama_item": "CNC Shaft",
+                    "spesifikasi": "SUS304 Dia. 25mm x 300mm",
+                    "qty": 5,
+                    "satuan": "pcs",
+                    "harga_satuan": 1_234_567,
+                }
+            ],
             "dp_masuk": 1_000_000,
             "deadline": str(date.today() + timedelta(days=3)),
+        },
+    )
+    services.buat_po_supplier(
+        owner,
+        {
+            "no_po_supplier": "PO-SUP-UI-1",
+            "nama_supplier": "CV Baja UI",
+            "jatuh_tempo": str(date.today() + timedelta(days=10)),
+            "items": [
+                {
+                    "nama_item": "Plat SUS304",
+                    "spesifikasi": "Tebal 5mm x 1200x2400mm",
+                    "qty": 2,
+                    "satuan": "lembar",
+                    "harga_satuan": 800_000,
+                }
+            ],
         },
     )
 
@@ -95,11 +118,18 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
             user.find("Input PO Masuk").click()
             await user.should_see("Modul Input PO Masuk (Data PO & Gambar Kerja — Staf 2)")
+            await user.should_see("+ Tambah Item")
+            await user.should_see("Edit PO")
+            await user.should_see("Hapus PO")
             tables = list(user.find(ui.table).elements)
             assert any(any(r.get("no_po") == "PO-UI-1" for r in tbl.rows) for tbl in tables)
 
             user.find("PO Supplier").click()
             await user.should_see("Modul Purchase Order (PO) ke Supplier (Staf 1)")
+            await user.should_see("+ Tambah Item")
+            await user.should_see("Edit PO")
+            await user.should_see("Hapus PO")
+            await user.should_see("PO-SUP-UI-1")
 
             user.find("Rekap Piutang").click()
             await user.should_see("Rekap Piutang Supplier & Piutang Customer (Staf 1)")

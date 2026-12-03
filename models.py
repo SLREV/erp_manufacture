@@ -220,6 +220,8 @@ class JobOrder(SQLModel, table=True):
     deadline: date
     nama_klien: str
     deskripsi_jasa: str
+    spesifikasi_produk: str = ""    # Ringkasan spesifikasi produk (mendukung multi-item)
+    items_json: str = "[]"          # JSON daftar item PO: [{nama_item, spesifikasi, qty, satuan, harga_satuan, subtotal}]
     qty_order: int
     open_qty: int  # Sisa target produksi (berkurang otomatis saat Surat Jalan dibuat)
     harga_satuan: float
@@ -268,6 +270,8 @@ class PurchaseOrderSupplier(SQLModel, table=True):
     kontak_supplier: str = ""
     referensi_po_customer: str = ""  # Opsional: ditautkan ke No. PO Masuk customer
     deskripsi_barang: str
+    spesifikasi_produk: str = ""     # Ringkasan spesifikasi barang/material (mendukung multi-item)
+    items_json: str = "[]"           # JSON daftar item PO Supplier: [{nama_item, spesifikasi, qty, satuan, harga_satuan, subtotal}]
     qty: int
     satuan: str = "pcs"
     harga_satuan: float
@@ -304,10 +308,25 @@ def resolve_company_logo_path(profile: Optional[CompanyProfile] = None) -> Optio
 
 def _migrate_schema(target_engine) -> None:
     """Migrasi ringan dan aman untuk database lama agar kolom baru otomatis ditambahkan."""
+    migrations = {
+        "joborder": [
+            ("gambar_kerja", "VARCHAR DEFAULT ''"),
+            ("spesifikasi_produk", "TEXT DEFAULT ''"),
+            ("items_json", "TEXT DEFAULT '[]'"),
+        ],
+        "purchaseordersupplier": [
+            ("spesifikasi_produk", "TEXT DEFAULT ''"),
+            ("items_json", "TEXT DEFAULT '[]'"),
+        ],
+    }
     with target_engine.begin() as conn:
-        cols = [row[1] for row in conn.execute(text("PRAGMA table_info(joborder)")).fetchall()]
-        if cols and "gambar_kerja" not in cols:
-            conn.execute(text("ALTER TABLE joborder ADD COLUMN gambar_kerja VARCHAR DEFAULT ''"))
+        for table_name, col_defs in migrations.items():
+            cols = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()]
+            if not cols:
+                continue
+            for col_name, col_sql in col_defs:
+                if col_name not in cols:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_sql}"))
 
 
 def _migrate_default_usernames(session: Session) -> None:
