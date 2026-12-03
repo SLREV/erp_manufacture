@@ -27,14 +27,21 @@ echo Jangan tutup jendela ini selama staf sedang mengakses aplikasi.
 echo ====================================================================
 echo.
 
-:: Cek apakah port 8080 sudah aktif dipakai proses lain
-netstat -ano | findstr /R ":8080 .*LISTENING" >nul 2>&1
-if %errorlevel% equ 0 (
-    echo [PERINGATAN] Port 8080 sudah dipakai ^(kemungkinan server ERP sudah menyala di jendela lain^).
-    netstat -ano | findstr /R ":8080 .*LISTENING"
+:: Cek apakah port 8080 benar-benar sedang LISTENING
+set "PORT8080_PID="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /C:":8080 " ^| findstr /C:"LISTENING"') do (
+    set "PORT8080_PID=%%p"
+)
+if defined PORT8080_PID (
+    echo [PERINGATAN] Port 8080 sudah dipakai oleh proses PID %PORT8080_PID%.
+    netstat -ano | findstr /C:":8080 " | findstr /C:"LISTENING"
     echo.
-    echo Tutup server ERP yang lama terlebih dahulu jika ingin restart ulang.
-    goto :selesai
+    choice /C YN /M "Tutup proses lama otomatis dan jalankan ulang server ERP"
+    if errorlevel 2 goto :selesai
+    taskkill /PID %PORT8080_PID% /F >nul 2>&1
+    timeout /t 2 /nobreak >nul
+    echo [INFO] Proses lama ditutup. Menyalakan server ERP baru...
+    echo.
 )
 
 if exist "MiniERP_Manufaktur.exe" (
