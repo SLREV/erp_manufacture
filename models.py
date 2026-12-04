@@ -102,6 +102,7 @@ VALID_KAS_METODE = ("Tunai / Kas", "Transfer Bank")
 VALID_KAS_STATUS = ("Pending", "Terverifikasi")
 VALID_SUPPLIER_PAY_STATUS = ("Belum Bayar", "DP / Sebagian", "Lunas")
 VALID_SUPPLIER_DELIVERY_STATUS = ("Dipesan", "Diterima Sebagian", "Diterima")
+VALID_MATERIAL_ORDER_STATUS = ("Diminta", "Diproses PO", "Dibatalkan")
 VALID_KAS_KATEGORI = (
     "Pembayaran Klien / DP",
     "Operasional Harian",
@@ -309,6 +310,7 @@ class PurchaseOrderSupplier(SQLModel, table=True):
     kontak_supplier: str = ""
     alamat_supplier: str = ""
     referensi_po_customer: str = ""  # Opsional: ditautkan ke No. PO Masuk customer
+    no_order_material_asal: str = ""  # Opsional: ditautkan ke No. Form Order Material
     deskripsi_barang: str
     spesifikasi_produk: str = ""     # Ringkasan spesifikasi barang/material (mendukung multi-item)
     items_json: str = "[]"           # JSON daftar item PO Supplier: [{nama_item, spesifikasi, qty, satuan, harga_satuan, subtotal}]
@@ -321,6 +323,26 @@ class PurchaseOrderSupplier(SQLModel, table=True):
     status_bayar: str = "Belum Bayar"  # 'Belum Bayar', 'DP / Sebagian', 'Lunas'
     status_barang: str = "Dipesan"     # 'Dipesan', 'Diterima Sebagian', 'Diterima'
     dicatat_oleh: str = ""
+
+
+# --- 8B. Modul Form Order Material (PPIC buat permintaan, Staf 1 & Owner edit & proses ke PO Supplier) ---
+class MaterialOrder(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    no_order: str = Field(unique=True, index=True)
+    tanggal: date = Field(default_factory=date.today, index=True)
+    kota: str = "Bekasi"
+    referensi_po_customer: str = ""
+    keterangan: str = ""
+    items_json: str = "[]"  # JSON: [{dimensi, spek_material, qty, satuan}]
+    ringkasan_material: str = ""
+    total_qty: int = 0
+    show_urgent: bool = False  # Hide/Unhide watermark URGENT pada Form Order Material
+    nama_pemohon: str = ""
+    jabatan_pemohon: str = "Engineering & PPIC"
+    status: str = "Diminta"  # 'Diminta', 'Diproses PO', 'Dibatalkan'
+    no_po_supplier_terkait: str = ""
+    dibuat_oleh: str = ""
+    diubah_oleh: str = ""
 
 
 # --- 9. Audit Trail (Catatan Aktivitas) ---
@@ -366,6 +388,7 @@ def _migrate_schema(target_engine) -> None:
             ("spesifikasi_produk", "TEXT DEFAULT ''"),
             ("items_json", "TEXT DEFAULT '[]'"),
             ("alamat_supplier", "TEXT DEFAULT ''"),
+            ("no_order_material_asal", "VARCHAR DEFAULT ''"),
         ],
         "salesquotation": [
             ("no_pr", "VARCHAR DEFAULT ''"),

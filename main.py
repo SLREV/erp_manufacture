@@ -17,6 +17,7 @@ from models import (
     Customer,
     DEFAULT_COMPANY_NAME,
     JobOrder,
+    MaterialOrder,
     PajakPPh21,
     PurchaseOrderSupplier,
     SalesQuotation,
@@ -237,6 +238,7 @@ def main_app():
         "pajak_penawaran": ("owner", "pajak"),
         "input_po_masuk": ("owner", "pajak"),
         "akuntansi_global": ("owner", "pajak"),
+        "order_material": ("owner", "sales", "ppic"),
         "po_supplier": ("owner", "sales"),
         "rekap_piutang": ("owner", "sales"),
         "surat_jalan_invoice": ("owner", "sales"),
@@ -265,6 +267,8 @@ def main_app():
                 tampil_modul_input_po(user, render_page)
             elif page_name == "akuntansi_global":
                 tampil_modul_akuntansi_global(user, render_page)
+            elif page_name == "order_material":
+                tampil_modul_order_material(user, render_page)
             elif page_name == "po_supplier":
                 tampil_modul_po_supplier(user, render_page)
             elif page_name == "rekap_piutang":
@@ -312,6 +316,12 @@ def main_app():
                 "Akuntansi Global",
                 icon="account_balance",
                 on_click=lambda: render_page("akuntansi_global"),
+            ).props("flat align=left").classes("w-full")
+        if role in ("owner", "sales", "ppic"):
+            ui.button(
+                "Form Order Material",
+                icon="inventory_2",
+                on_click=lambda: render_page("order_material"),
             ).props("flat align=left").classes("w-full")
         if role in ("owner", "sales"):
             ui.button(
@@ -2395,6 +2405,588 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                     ui.button("Inv Kop", icon="picture_as_pdf", on_click=cetak_inv_kop).props("size=sm flat color=green")
 
 
+# --- 4B2. MODUL FORM ORDER MATERIAL (PPIC BUAT PERMINTAAN, STAF 1 & OWNER EDIT & PROSES KE PO SUPPLIER) ---
+def _mo_to_payload(mo) -> dict:
+    if isinstance(mo, dict):
+        return mo
+    return {
+        "no_order": mo.no_order,
+        "tanggal": mo.tanggal,
+        "kota": getattr(mo, "kota", "Bekasi") or "Bekasi",
+        "referensi_po_customer": getattr(mo, "referensi_po_customer", "") or "",
+        "keterangan": getattr(mo, "keterangan", "") or "",
+        "items": services.get_material_order_items(mo),
+        "show_urgent": bool(getattr(mo, "show_urgent", False)),
+        "nama_pemohon": getattr(mo, "nama_pemohon", "") or "Engineering & PPIC",
+        "jabatan_pemohon": getattr(mo, "jabatan_pemohon", "Engineering & PPIC") or "Engineering & PPIC",
+    }
+
+
+def _build_material_order_preview_html(payload: dict) -> str:
+    """Render HTML Preview Form Order Material A4 dengan Logo PT MANNA & Hide/Unhide Watermark URGENT."""
+    esc = html.escape
+    profile = services.get_company_profile()
+    no_order = esc(str(payload.get("no_order", "") or "-"))
+    kota = esc(str(payload.get("kota", "Bekasi") or "Bekasi"))
+    tgl_str = esc(pdf_gen._fmt_date_id_long(payload.get("tanggal", date.today())))
+    ref_po = esc(str(payload.get("referensi_po_customer", "") or "").strip())
+    keterangan = esc(str(payload.get("keterangan", "") or "").strip())
+    show_urgent = bool(payload.get("show_urgent", False))
+    nama_pemohon = esc(str(payload.get("nama_pemohon", "") or "Engineering & PPIC"))
+    jabatan_pemohon = esc(str(payload.get("jabatan_pemohon", "Engineering & PPIC") or "Engineering & PPIC"))
+
+    items = payload.get("items") or []
+    rows_html = []
+    for idx, it in enumerate(items, start=1):
+        dim = esc(str(it.get("dimensi", "") or "-"))
+        spek = esc(str(it.get("spek_material", "") or "-"))
+        qty_v = max(1, int(it.get("qty", 1) or 1))
+        sat = esc(str(it.get("satuan", "pcs") or "pcs"))
+        rows_html.append(
+            "<tr>"
+            f"<td style='border:1px solid #000;padding:7px 6px;text-align:center;'>{idx}</td>"
+            f"<td style='border:1px solid #000;padding:7px 8px;text-align:left;'>{dim}</td>"
+            f"<td style='border:1px solid #000;padding:7px 8px;text-align:left;'>{spek}</td>"
+            f"<td style='border:1px solid #000;padding:7px 6px;text-align:center;font-weight:bold;'>{qty_v:,} {sat}</td>"
+            "</tr>"
+        )
+    while len(rows_html) < 8:
+        rows_html.append(
+            "<tr>"
+            "<td style='border:1px solid #000;padding:11px 6px;'>&nbsp;</td>"
+            "<td style='border:1px solid #000;padding:11px 8px;'>&nbsp;</td>"
+            "<td style='border:1px solid #000;padding:11px 8px;'>&nbsp;</td>"
+            "<td style='border:1px solid #000;padding:11px 6px;'>&nbsp;</td>"
+            "</tr>"
+        )
+
+    watermark_html = (
+        "<div style='position:absolute;top:46%;left:50%;transform:translate(-50%,-50%) rotate(-35deg);"
+        "font-size:108px;font-weight:900;color:rgba(220,38,38,0.14);letter-spacing:12px;"
+        "pointer-events:none;user-select:none;z-index:1;'>URGENT</div>"
+        "<div style='position:absolute;top:126px;right:48px;border:3px solid #dc2626;color:#dc2626;"
+        "font-weight:900;font-size:18px;padding:3px 14px;letter-spacing:2px;z-index:2;'>URGENT</div>"
+        if show_urgent
+        else ""
+    )
+
+    meta_extra = ""
+    if ref_po:
+        meta_extra += f"<tr><td style='font-weight:bold;padding:2px 0;width:155px;'>Ref. PO Customer</td><td style='width:14px;'>:</td><td>{ref_po}</td></tr>"
+    if keterangan:
+        meta_extra += f"<tr><td style='font-weight:bold;padding:2px 0;width:155px;'>Keterangan</td><td style='width:14px;'>:</td><td>{keterangan}</td></tr>"
+
+    return f"""
+    <div style="
+        position:relative;
+        overflow:hidden;
+        background:#ffffff;
+        color:#000000;
+        font-family:Arial, Helvetica, sans-serif;
+        width:100%;
+        max-width:794px;
+        min-height:1060px;
+        margin:0 auto;
+        padding:36px 48px;
+        box-shadow:0 4px 20px rgba(0,0,0,0.18);
+        border:1px solid #d1d5db;
+        display:flex;
+        flex-direction:column;
+        justify-content:space-between;
+        box-sizing:border-box;
+    ">
+      {watermark_html}
+      <div style="position:relative;z-index:2;">
+        <!-- Kop Surat & Logo PT MANNA -->
+        <div style="display:flex;align-items:center;gap:16px;padding-bottom:10px;border-bottom:3px solid #1e3a8a;">
+          <img src="/company-logo" alt="Logo PT MANNA" style="width:76px;height:76px;object-fit:contain;" />
+          <div>
+            <div style="font-size:18px;font-weight:800;color:#142341;">{esc(profile.nama_perusahaan)}</div>
+            <div style="font-size:11.5px;color:#475569;margin-top:2px;line-height:1.4;">{esc(profile.alamat)}</div>
+          </div>
+        </div>
+        <div style="border-bottom:1px solid #1e3a8a;margin-top:3px;margin-bottom:20px;"></div>
+
+        <!-- Judul -->
+        <div style="text-align:center;font-size:20px;font-weight:800;letter-spacing:1px;color:#0f172a;margin-bottom:18px;">
+          FORM ORDER MATERIAL
+        </div>
+
+        <!-- Metadata -->
+        <table style="width:100%;font-size:13px;margin-bottom:18px;border-collapse:collapse;">
+          <tr><td style="font-weight:bold;padding:2px 0;width:155px;">No. Order Material</td><td style="width:14px;">:</td><td>{no_order}</td></tr>
+          <tr><td style="font-weight:bold;padding:2px 0;">Tanggal</td><td>:</td><td>{tgl_str}</td></tr>
+          {meta_extra}
+        </table>
+
+        <!-- Tabel Material -->
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <thead>
+            <tr style="background:#ebf0f8;">
+              <th style="border:1px solid #000;padding:8px 6px;text-align:center;width:46px;">NO</th>
+              <th style="border:1px solid #000;padding:8px 8px;text-align:center;width:30%;">DIMENSI</th>
+              <th style="border:1px solid #000;padding:8px 8px;text-align:center;">SPEK MAT.</th>
+              <th style="border:1px solid #000;padding:8px 6px;text-align:center;width:115px;">QTY</th>
+            </tr>
+          </thead>
+          <tbody>
+            {"".join(rows_html)}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Tanggal, Tanda Tangan & Nama (Engineering & PPIC) -->
+      <div style="position:relative;z-index:2;display:flex;justify-content:flex-end;margin-top:36px;">
+        <div style="width:240px;text-align:center;font-size:13px;">
+          <div>{kota}, {tgl_str}</div>
+          <div style="margin-top:4px;">Diajukan oleh,</div>
+          <div style="height:68px;"></div>
+          <div style="border-bottom:1px solid #334155;width:190px;margin:0 auto 4px auto;"></div>
+          <div style="font-weight:bold;">{nama_pemohon}</div>
+          <div style="font-size:12px;color:#475569;">{jabatan_pemohon}</div>
+        </div>
+      </div>
+    </div>
+    """
+
+
+def _open_material_order_preview_dialog(payload: dict):
+    with ui.dialog().props("maximized") as dlg, ui.card().classes("w-full h-full p-0 bg-slate-200 flex flex-col"):
+        with ui.row().classes("w-full bg-slate-800 text-white px-5 py-3 items-center justify-between flex-wrap gap-2"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("inventory_2").classes("text-emerald-400 text-xl")
+                ui.label(
+                    f"Preview Form Order Material A4 — {payload.get('no_order') or '(Draft)'}"
+                ).classes("font-bold text-base")
+            with ui.row().classes("gap-2"):
+
+                def do_export_pdf():
+                    pdf_bytes = pdf_gen.generate_order_material_pdf(payload)
+                    ui.download(pdf_bytes, _download_filename("ORDER_MATERIAL", str(payload.get("no_order") or "DRAFT")))
+                    ui.notify("PDF Form Order Material A4 berhasil diunduh!", type="positive")
+
+                ui.button("Export PDF A4", icon="picture_as_pdf", on_click=do_export_pdf).props("color=positive")
+                ui.button("Tutup Preview", icon="close", on_click=dlg.close).props("flat color=white")
+
+        with ui.scroll_area().classes("w-full flex-1 p-6"):
+            ui.html(_build_material_order_preview_html(payload), sanitize=False).classes("w-full")
+    dlg.open()
+
+
+def _create_material_order_items_editor(initial_items: Optional[list[dict]] = None) -> dict:
+    """Editor multi-item Form Order Material: (DIMENSI, SPEK MAT., QTY, SATUAN)."""
+    rows_state: list[dict] = []
+    container = ui.column().classes("w-full gap-2")
+
+    def renumber():
+        for idx, r in enumerate(rows_state, start=1):
+            r["badge"].set_text(f"#{idx}")
+
+    def get_items() -> list[dict]:
+        return [
+            {
+                "dimensi": (r["dimensi"].value or "").strip(),
+                "spek_material": (r["spek"].value or "").strip(),
+                "qty": int(r["qty"].value or 0),
+                "satuan": (r["satuan"].value or "pcs").strip() or "pcs",
+            }
+            for r in rows_state
+        ]
+
+    def add_row(data: Optional[dict] = None):
+        d = data or {}
+        with container:
+            card = ui.card().classes("w-full p-2.5 bg-slate-50 border border-slate-200 shadow-none")
+            with card, ui.row().classes("w-full gap-2 items-center flex-wrap"):
+                badge = ui.label(f"#{len(rows_state) + 1}").classes(
+                    "text-xs font-bold text-white bg-indigo-600 px-2 py-1 rounded"
+                )
+                dim_in = ui.input(
+                    "DIMENSI",
+                    value=str(d.get("dimensi", "")),
+                    placeholder="Dia. 50 x 300 mm / 12 x 1000 x 2000 mm",
+                ).classes("w-64 flex-1 min-w-[180px]").props("outlined dense")
+                spek_in = ui.input(
+                    "SPEK MAT.",
+                    value=str(d.get("spek_material", "")),
+                    placeholder="SUS304 / S45C / SS400 / SKD11",
+                ).classes("w-64 flex-1 min-w-[180px]").props("outlined dense")
+                qty_in = ui.number(
+                    "QTY",
+                    value=int(d.get("qty", 1) or 1),
+                    min=1,
+                    format="%.0f",
+                ).classes("w-24").props("outlined dense")
+                sat_in = ui.input(
+                    "Satuan",
+                    value=str(d.get("satuan", "pcs") or "pcs"),
+                    placeholder="pcs / btg / lbr",
+                ).classes("w-28").props("outlined dense")
+
+                entry = {
+                    "card": card,
+                    "badge": badge,
+                    "dimensi": dim_in,
+                    "spek": spek_in,
+                    "qty": qty_in,
+                    "satuan": sat_in,
+                }
+                rows_state.append(entry)
+
+                def remove_this(e=entry):
+                    if len(rows_state) <= 1:
+                        ui.notify("Minimal harus ada 1 baris material.", type="warning")
+                        return
+                    rows_state.remove(e)
+                    e["card"].delete()
+                    renumber()
+
+                ui.button(icon="delete", color="red", on_click=remove_this).props("flat dense round size=sm")
+
+    def set_items(items_list: list[dict]):
+        for r in list(rows_state):
+            r["card"].delete()
+        rows_state.clear()
+        for it in (items_list or [{}]):
+            add_row(it)
+        renumber()
+
+    ui.button("+ Tambah Material", icon="add_circle", on_click=lambda: add_row()).props(
+        "outline size=sm color=primary"
+    ).classes("mt-2")
+
+    set_items(initial_items or [{}])
+    return {"get_items": get_items, "set_items": set_items, "add_row": add_row}
+
+
+def tampil_modul_order_material(user: dict, refresh_fn):
+    role = user.get("role", "")
+    can_convert_po = role in ("owner", "sales")
+
+    ui.label("Modul Form Order Material (Engineering & PPIC ↔ Staf 1)").classes("text-xl font-bold")
+    ui.label(
+        "Engineering & PPIC membuat permintaan material (A4 berlogo PT MANNA); Staf 1 dapat mengedit dan langsung memproses ke PO Supplier & Rekap Piutang."
+    ).classes("text-xs text-gray-500 mb-4")
+
+    with Session(models.engine) as session:
+        cust_po_list = [p.no_po for p in session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()]
+
+    master_suppliers = services.daftar_supplier()
+    master_sup_map = {ms.nama_supplier: ms for ms in master_suppliers}
+    master_sup_names = list(master_sup_map.keys())
+
+    with ui.expansion("Buat Form Order Material Baru", icon="add_box", value=True).classes("w-full bg-white shadow mb-4"):
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            no_om = ui.input(
+                "No. Order Material *",
+                value=services.sarankan_no_order_material(),
+            ).classes("w-56").props("outlined dense")
+            tgl_om = ui.input(
+                "Tanggal",
+                value=str(date.today()),
+            ).classes("w-44").props("outlined dense type=date")
+            kota_om = ui.input("Kota", value="Bekasi").classes("w-36").props("outlined dense")
+            if cust_po_list:
+                ref_po_om = ui.select(
+                    options=cust_po_list,
+                    label="Ref. PO Customer (Opsional)",
+                    clearable=True,
+                ).classes("w-56").props("outlined dense")
+            else:
+                ref_po_om = ui.input("Ref. PO Customer (Opsional)").classes("w-56").props("outlined dense")
+
+        ket_om = ui.input("Keterangan / Project (Opsional)").classes("w-full mt-2").props("outlined dense")
+
+        with ui.row().classes("w-full items-center gap-3 mt-2 bg-rose-50 border border-rose-200 rounded px-3 py-1.5 flex-wrap"):
+            cb_urgent_om = ui.checkbox(
+                "Tampilkan Watermark URGENT (Hide / Unhide)",
+                value=False,
+            ).props("dense color=red")
+            ui.label(
+                "Centang untuk memunculkan watermark merah URGENT pada Preview & PDF A4; kosongkan untuk menyembunyikan."
+            ).classes("text-xs text-rose-700")
+
+        ui.separator().classes("my-3")
+        ui.label("Daftar Material Diminta (Kolom: NO, DIMENSI, SPEK MAT., QTY)").classes("font-bold text-sm mb-1")
+        om_items_editor = _create_material_order_items_editor()
+
+        with ui.row().classes("w-full gap-2 mt-3 flex-wrap"):
+            pemohon_om = ui.input(
+                "Nama Pemohon (Tanda Tangan Bawah)",
+                value=user.get("nama", "Engineering & PPIC"),
+            ).classes("w-64").props("outlined dense")
+            jabatan_om = ui.input(
+                "Jabatan",
+                value="Engineering & PPIC",
+            ).classes("w-56").props("outlined dense")
+
+        def _collect_om_draft() -> dict:
+            return {
+                "no_order": (no_om.value or "").strip(),
+                "tanggal": (tgl_om.value or str(date.today())).strip(),
+                "kota": (kota_om.value or "Bekasi").strip() or "Bekasi",
+                "referensi_po_customer": (ref_po_om.value or "").strip(),
+                "keterangan": (ket_om.value or "").strip(),
+                "items": om_items_editor["get_items"](),
+                "show_urgent": bool(cb_urgent_om.value),
+                "nama_pemohon": (pemohon_om.value or "").strip() or "Engineering & PPIC",
+                "jabatan_pemohon": (jabatan_om.value or "").strip() or "Engineering & PPIC",
+            }
+
+        def preview_draft_om():
+            _open_material_order_preview_dialog(_collect_om_draft())
+
+        def export_draft_om_pdf():
+            pl = _collect_om_draft()
+            pdf_bytes = pdf_gen.generate_order_material_pdf(pl)
+            ui.download(pdf_bytes, _download_filename("ORDER_MATERIAL", pl.get("no_order") or "DRAFT"))
+
+        def simpan_om():
+            created, msg = services.buat_order_material(user, _collect_om_draft())
+            ui.notify(msg, type="positive" if created else "negative")
+            if created:
+                refresh_fn("order_material")
+
+        with ui.row().classes("gap-2 mt-4 flex-wrap"):
+            ui.button("Preview A4", icon="visibility", on_click=preview_draft_om).props("color=deep-purple outline")
+            ui.button("Export PDF A4", icon="picture_as_pdf", on_click=export_draft_om_pdf).props("color=primary outline")
+            ui.button("Simpan Order Material", icon="save", on_click=simpan_om).classes("bg-blue-600 text-white")
+
+    mo_list = services.daftar_order_material()
+    cols = [
+        {"name": "no_order", "label": "No. Order Material", "field": "no_order", "sortable": True, "align": "left"},
+        {"name": "tanggal", "label": "Tanggal", "field": "tanggal", "sortable": True, "align": "center"},
+        {"name": "urgent", "label": "Prioritas", "field": "urgent", "align": "center"},
+        {"name": "ref_po", "label": "Ref. PO Cust", "field": "ref_po", "align": "left"},
+        {"name": "ringkasan", "label": "Material Diminta", "field": "ringkasan", "align": "left"},
+        {"name": "total_qty", "label": "Total Qty", "field": "total_qty", "align": "center"},
+        {"name": "pemohon", "label": "Pemohon (Eng & PPIC)", "field": "pemohon", "align": "left"},
+        {"name": "status", "label": "Status", "field": "status", "align": "center"},
+        {"name": "po_sup", "label": "PO Supplier", "field": "po_sup", "align": "left"},
+    ]
+    rows = [
+        {
+            "id": m.id,
+            "no_order": m.no_order,
+            "tanggal": m.tanggal.strftime("%d-%m-%Y"),
+            "urgent": "URGENT" if m.show_urgent else "Normal",
+            "ref_po": m.referensi_po_customer or "-",
+            "ringkasan": m.ringkasan_material,
+            "total_qty": m.total_qty,
+            "pemohon": m.nama_pemohon or "-",
+            "status": m.status,
+            "po_sup": m.no_po_supplier_terkait or "-",
+        }
+        for m in mo_list
+    ]
+
+    search_om = ui.input("Cari No. Order / Material / Ref. PO / Pemohon...").classes("w-80 mb-2").props("outlined dense clearable")
+    tbl_om = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full mb-4")
+    search_om.bind_value_to(tbl_om, "filter")
+
+    if mo_list:
+        aksi_title = (
+            "Aksi Form Order Material (Preview A4, PDF, Edit & Proses ke PO Supplier)"
+            if can_convert_po
+            else "Aksi Form Order Material (Preview A4, PDF & Edit)"
+        )
+        ui.label(aksi_title).classes("font-bold mt-2 mb-2")
+        for mo_item in mo_list:
+            mo_items = services.get_material_order_items(mo_item)
+            with ui.card().classes("w-full p-3 mb-2"):
+                with ui.row().classes("w-full justify-between items-start flex-wrap gap-2"):
+                    with ui.column().classes("gap-0 flex-1 min-w-[260px]"):
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            ui.label(
+                                f"{mo_item.no_order} — {len(mo_items)} item (Total Qty: {mo_item.total_qty}) [{mo_item.status}]"
+                            ).classes("font-semibold text-sm")
+                            if mo_item.show_urgent:
+                                ui.badge("URGENT", color="red").props("dense")
+                            if mo_item.no_po_supplier_terkait:
+                                ui.badge(f"PO: {mo_item.no_po_supplier_terkait}", color="green").props("dense")
+                        ui.label(
+                            f"Pemohon: {mo_item.nama_pemohon} ({mo_item.jabatan_pemohon}) | Tanggal: {mo_item.tanggal.strftime('%d-%m-%Y')}"
+                            + (f" | Ref. PO: {mo_item.referensi_po_customer}" if mo_item.referensi_po_customer else "")
+                        ).classes("text-xs text-slate-500")
+                        for idx_m, it_m in enumerate(mo_items, start=1):
+                            ui.label(
+                                f"  {idx_m}. Dimensi: {it_m['dimensi'] or '-'} | Spek: {it_m['spek_material'] or '-'} | Qty: {it_m['qty']} {it_m['satuan']}"
+                            ).classes("text-xs text-slate-700")
+
+                    with ui.row().classes("gap-2 items-center flex-wrap"):
+
+                        def preview_saved_om(item=mo_item):
+                            _open_material_order_preview_dialog(_mo_to_payload(item))
+
+                        def cetak_saved_om_pdf(item=mo_item):
+                            pdf_bytes = pdf_gen.generate_order_material_pdf(item)
+                            ui.download(pdf_bytes, _download_filename("ORDER_MATERIAL", item.no_order))
+
+                        def edit_saved_om(item=mo_item):
+                            pl = _mo_to_payload(item)
+                            with ui.dialog().props("maximized") as edlg, ui.card().classes("w-full h-full p-0 flex flex-col"):
+                                with ui.row().classes("w-full bg-slate-800 text-white px-5 py-3 justify-between items-center"):
+                                    ui.label(f"Edit Form Order Material — {item.no_order}").classes("font-bold text-base")
+                                    ui.button(icon="close", on_click=edlg.close).props("flat round color=white")
+
+                                with ui.scroll_area().classes("w-full flex-1 p-5"):
+                                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                                        e_no = ui.input("No. Order Material *", value=pl["no_order"]).classes("w-56").props("outlined dense")
+                                        e_tgl = ui.input("Tanggal", value=str(pl["tanggal"])).classes("w-44").props("outlined dense type=date")
+                                        e_kota = ui.input("Kota", value=pl["kota"]).classes("w-36").props("outlined dense")
+                                        e_ref = ui.input("Ref. PO Customer", value=pl["referensi_po_customer"]).classes("w-56").props("outlined dense")
+                                    e_ket = ui.input("Keterangan", value=pl["keterangan"]).classes("w-full mt-2").props("outlined dense")
+                                    e_urg = ui.checkbox("Tampilkan Watermark URGENT (Hide / Unhide)", value=pl["show_urgent"]).props("dense color=red").classes("mt-2")
+
+                                    ui.separator().classes("my-3")
+                                    ui.label("Daftar Material (NO, DIMENSI, SPEK MAT., QTY)").classes("font-bold text-sm mb-1")
+                                    e_items_ed = _create_material_order_items_editor(initial_items=pl["items"])
+
+                                    with ui.row().classes("w-full gap-2 mt-3 flex-wrap"):
+                                        e_pemohon = ui.input("Nama Pemohon", value=pl["nama_pemohon"]).classes("w-64").props("outlined dense")
+                                        e_jabatan = ui.input("Jabatan", value=pl["jabatan_pemohon"]).classes("w-56").props("outlined dense")
+
+                                    def _collect_edit_om() -> dict:
+                                        return {
+                                            "no_order": (e_no.value or "").strip(),
+                                            "tanggal": (e_tgl.value or str(date.today())).strip(),
+                                            "kota": (e_kota.value or "Bekasi").strip() or "Bekasi",
+                                            "referensi_po_customer": (e_ref.value or "").strip(),
+                                            "keterangan": (e_ket.value or "").strip(),
+                                            "items": e_items_ed["get_items"](),
+                                            "show_urgent": bool(e_urg.value),
+                                            "nama_pemohon": (e_pemohon.value or "").strip() or "Engineering & PPIC",
+                                            "jabatan_pemohon": (e_jabatan.value or "").strip() or "Engineering & PPIC",
+                                        }
+
+                                    def do_save_om():
+                                        upd, msg = services.edit_order_material(user, item.id, _collect_edit_om())
+                                        ui.notify(msg, type="positive" if upd else "negative")
+                                        if upd:
+                                            edlg.close()
+                                            refresh_fn("order_material")
+
+                                    with ui.row().classes("gap-2 mt-4 justify-end flex-wrap"):
+                                        ui.button(
+                                            "Preview A4",
+                                            icon="visibility",
+                                            on_click=lambda: _open_material_order_preview_dialog(_collect_edit_om()),
+                                        ).props("color=deep-purple outline")
+                                        ui.button("Batal", on_click=edlg.close).props("flat")
+                                        ui.button("Simpan Perubahan", icon="save", on_click=do_save_om).props("color=primary")
+                            edlg.open()
+
+                        ui.button("Preview A4", icon="visibility", on_click=preview_saved_om).props("size=sm color=deep-purple outline")
+                        ui.button("Export PDF", icon="picture_as_pdf", on_click=cetak_saved_om_pdf).props("size=sm color=primary")
+                        ui.button("Edit", icon="edit", on_click=edit_saved_om).props("size=sm color=amber-8 outline")
+
+                        if can_convert_po and mo_item.status == "Diminta":
+
+                            def buka_proses_po_supplier(item=mo_item):
+                                with ui.dialog() as pdlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
+                                    ui.label(f"Proses ke PO Supplier — dari {item.no_order}").classes("text-lg font-bold text-indigo-800")
+                                    ui.label(
+                                        "Otomatis tersimpan ke modul PO Supplier & Rekap Piutang Supplier serta mengubah status Order Material menjadi 'Diproses PO'."
+                                    ).classes("text-xs text-slate-500 mb-3")
+
+                                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                                        p_no_po = ui.input(
+                                            "No. PO Supplier *",
+                                            placeholder="PO-SUP-001",
+                                        ).classes("w-52").props("outlined dense")
+                                        if master_sup_names:
+                                            def on_pick_psup(e):
+                                                ms = master_sup_map.get(e.value or "")
+                                                if ms:
+                                                    p_sup.set_value(ms.nama_supplier)
+                                                    p_kontak.set_value(" / ".join(x for x in (ms.pic, ms.telepon) if x))
+                                                    p_alamat.set_value(ms.alamat or "")
+
+                                            ui.select(
+                                                options=master_sup_names,
+                                                label="Pilih dari Master Supplier",
+                                                on_change=on_pick_psup,
+                                                clearable=True,
+                                            ).classes("w-60").props("outlined dense")
+                                        p_sup = ui.input("Nama Supplier *").classes("w-60").props("outlined dense")
+                                        p_kontak = ui.input("Kontak / PIC Supplier").classes("w-52").props("outlined dense")
+                                    p_alamat = ui.input("Alamat Supplier").classes("w-full mt-2").props("outlined dense")
+
+                                    p_prev = ui.label("Total PO Supplier: Rp 0").classes("text-sm font-semibold text-blue-700 mt-2")
+
+                                    def _upd_p_prev():
+                                        try:
+                                            t = p_items_ed["get_totals"]()
+                                            sub = t["subtotal"]
+                                            ppn_v = round(sub * (float(p_ppn.value or 0.0) / 100.0), 2)
+                                            p_prev.set_text(
+                                                f"{t['count']} item (Qty {t['total_qty']}) | Subtotal: Rp {sub:,.0f} | +PPN: Rp {ppn_v:,.0f} => Total PO: Rp {sub + ppn_v:,.0f}"
+                                            )
+                                        except (TypeError, ValueError):
+                                            p_prev.set_text("Total PO Supplier: -")
+
+                                    p_items_ed = _build_po_items_editor(
+                                        initial_items=services.order_material_ke_po_items(item),
+                                        on_change=_upd_p_prev,
+                                        item_label="Material / Barang",
+                                    )
+
+                                    with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                        p_ppn = ui.number("PPN (%)", value=0.0, min=0, max=100).classes("w-28").props("outlined dense")
+                                        p_dp = ui.number("DP / Bayar Awal (Rp)", value=0, min=0).classes("w-44").props("outlined dense")
+                                        p_jt = ui.input("Jatuh Tempo (YYYY-MM-DD)", value=str(date.today())).classes("w-44").props("outlined dense")
+                                    p_ppn.on_value_change(lambda _: _upd_p_prev())
+                                    _upd_p_prev()
+
+                                    def submit_proses_po():
+                                        po_sup, msg = services.buat_po_supplier(
+                                            user,
+                                            {
+                                                "no_po_supplier": p_no_po.value or "",
+                                                "no_order_material_asal": item.no_order,
+                                                "nama_supplier": p_sup.value or "",
+                                                "kontak_supplier": p_kontak.value or "",
+                                                "alamat_supplier": p_alamat.value or "",
+                                                "referensi_po_customer": item.referensi_po_customer or "",
+                                                "items": p_items_ed["get_items"](),
+                                                "ppn_persen": p_ppn.value if p_ppn.value is not None else 0.0,
+                                                "dibayar": p_dp.value if p_dp.value is not None else 0.0,
+                                                "jatuh_tempo": p_jt.value or "",
+                                            },
+                                        )
+                                        ui.notify(msg, type="positive" if po_sup else "negative")
+                                        if po_sup:
+                                            pdlg.close()
+                                            refresh_fn("order_material")
+
+                                    with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                        ui.button("Batal", on_click=pdlg.close).props("flat")
+                                        ui.button("Buat PO Supplier", icon="shopping_cart", color="positive", on_click=submit_proses_po)
+                                pdlg.open()
+
+                            ui.button("Proses ke PO Supplier", icon="shopping_cart", on_click=buka_proses_po_supplier).props(
+                                "size=sm color=positive"
+                            )
+
+                        def confirm_del_om(item=mo_item):
+                            with ui.dialog() as ddlg, ui.card().classes("p-5 w-96"):
+                                ui.label(f"Hapus Form Order Material '{item.no_order}'?").classes("font-bold")
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=ddlg.close).props("flat")
+
+                                    def do_del_om():
+                                        ok, msg = services.hapus_order_material(user, item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        ddlg.close()
+                                        if ok:
+                                            refresh_fn("order_material")
+
+                                    ui.button("Hapus", color="red", on_click=do_del_om)
+                            ddlg.open()
+
+                        ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_om).props("size=sm flat")
+
+
 # --- 4C. MODUL PO SUPPLIER (STAF 1 & OWNER) ---
 def tampil_modul_po_supplier(user: dict, refresh_fn):
     ui.label("Modul Purchase Order (PO) ke Supplier (Staf 1)").classes("text-xl font-bold")
@@ -2407,10 +2999,48 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
     master_suppliers = services.daftar_supplier()
     master_sup_map = {ms.nama_supplier: ms for ms in master_suppliers}
     master_sup_names = list(master_sup_map.keys())
+    open_material_orders = services.daftar_order_material(status="Diminta")
+    mo_by_label = {
+        f"{m.no_order}{' [URGENT]' if m.show_urgent else ''} — {m.ringkasan_material}": m
+        for m in open_material_orders
+    }
 
     with ui.expansion("Buat PO Baru ke Supplier", icon="add_shopping_cart", value=True).classes("w-full bg-white shadow mb-4"):
+        selected_mo_ref = {"no_order": ""}
+        if mo_by_label:
+            with ui.row().classes("w-full items-center gap-2 mb-3 bg-indigo-50 border border-indigo-200 rounded p-2.5 flex-wrap"):
+                ui.icon("inventory_2").classes("text-indigo-700 text-lg")
+                ui.label("Salin dari Form Order Material (PPIC):").classes("text-xs font-bold text-indigo-900")
+                mo_copy_sel = ui.select(
+                    options=list(mo_by_label.keys()),
+                    label="Pilih Form Order Material (Diminta)",
+                    clearable=True,
+                ).classes("w-96").props("outlined dense bg-white")
+
+                def do_copy_from_mo():
+                    mo_obj = mo_by_label.get(mo_copy_sel.value or "")
+                    if not mo_obj:
+                        ui.notify("Pilih Form Order Material terlebih dahulu.", type="warning")
+                        return
+                    selected_mo_ref["no_order"] = mo_obj.no_order
+                    no_om_asal_in.set_value(mo_obj.no_order)
+                    if mo_obj.referensi_po_customer:
+                        if not cust_po_list or mo_obj.referensi_po_customer in cust_po_list:
+                            ref_po_c.set_value(mo_obj.referensi_po_customer)
+                    sup_items_editor["set_items"](services.order_material_ke_po_items(mo_obj))
+                    update_preview_sup()
+                    ui.notify(
+                        f"Material dari '{mo_obj.no_order}' disalin! Silakan pilih Supplier & isi harga satuan.",
+                        type="positive",
+                    )
+
+                ui.button("Salin Item Material", icon="content_copy", on_click=do_copy_from_mo).props(
+                    "size=sm color=indigo"
+                )
+
         with ui.row().classes("w-full gap-2 flex-wrap"):
             no_po_sup = ui.input("No. PO Supplier (mis. PO-SUP-001)").classes("w-56").props("outlined dense")
+            no_om_asal_in = ui.input("Ref. Order Material (Opsional)").classes("w-52").props("outlined dense")
             if master_sup_names:
                 def on_pick_master_sup(e):
                     ms = master_sup_map.get(e.value or "")
@@ -2466,6 +3096,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                 user,
                 {
                     "no_po_supplier": no_po_sup.value or "",
+                    "no_order_material_asal": (no_om_asal_in.value or selected_mo_ref["no_order"] or "").strip(),
                     "nama_supplier": nama_sup.value or "",
                     "kontak_supplier": kontak_sup.value or "",
                     "alamat_supplier": alamat_sup_in.value or "",
@@ -2484,6 +3115,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
 
     cols = [
         {"name": "no_po_supplier", "label": "No. PO Supplier", "field": "no_po_supplier", "sortable": True, "align": "left"},
+        {"name": "no_order_material_asal", "label": "Ref. Order Material", "field": "no_order_material_asal", "sortable": True, "align": "left"},
         {"name": "nama_supplier", "label": "Supplier", "field": "nama_supplier", "sortable": True, "align": "left"},
         {"name": "deskripsi_barang", "label": "Barang / Material", "field": "deskripsi_barang", "align": "left"},
         {"name": "spesifikasi_produk", "label": "Spesifikasi Produk", "field": "spesifikasi_produk", "align": "left"},
@@ -2499,6 +3131,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
         {
             "id": s.id,
             "no_po_supplier": s.no_po_supplier,
+            "no_order_material_asal": getattr(s, "no_order_material_asal", "") or "-",
             "nama_supplier": s.nama_supplier,
             "deskripsi_barang": s.deskripsi_barang,
             "spesifikasi_produk": s.spesifikasi_produk or "-",
@@ -2752,6 +3385,7 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
             ui.label("Rincian PO Supplier").classes("font-bold mb-2")
             sup_det_cols = [
                 {"name": "no_po_supplier", "label": "No. PO Supplier", "field": "no_po_supplier", "sortable": True, "align": "left"},
+                {"name": "no_order_material_asal", "label": "Ref. Order Material", "field": "no_order_material_asal", "sortable": True, "align": "left"},
                 {"name": "nama_supplier", "label": "Supplier", "field": "nama_supplier", "sortable": True, "align": "left"},
                 {"name": "jatuh_tempo", "label": "Jatuh Tempo", "field": "jatuh_tempo", "sortable": True, "align": "center"},
                 {"name": "total_nilai", "label": "Total PO", "field": "total_nilai", "align": "right"},
@@ -2763,6 +3397,7 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
                 {
                     "id": d["id"],
                     "no_po_supplier": d["no_po_supplier"],
+                    "no_order_material_asal": d.get("no_order_material_asal") or "-",
                     "nama_supplier": d["nama_supplier"],
                     "jatuh_tempo": d["jatuh_tempo"] + (" [JT]" if d["overdue"] else ""),
                     "total_nilai": f"Rp {d['total_nilai']:,.0f}",
@@ -2772,14 +3407,15 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
                 }
                 for d in rekap_sup["details"]
             ]
-            search_rs = ui.input("Cari PO Supplier / Supplier...").classes("w-72 mb-2").props("outlined dense clearable")
+            search_rs = ui.input("Cari PO Supplier / Order Material / Supplier...").classes("w-80 mb-2").props("outlined dense clearable")
             tbl_rs = ui.table(columns=sup_det_cols, rows=sup_det_rows, row_key="id", pagination=10).classes("w-full mb-4")
             search_rs.bind_value_to(tbl_rs, "filter")
 
             for d in [x for x in rekap_sup["details"] if x["sisa"] > 0]:
                 with ui.row().classes("w-full justify-between items-center border-b py-1.5 flex-wrap gap-2"):
+                    om_tag = f" | OM: {d['no_order_material_asal']}" if d.get("no_order_material_asal") else ""
                     ui.label(
-                        f"{d['no_po_supplier']} ({d['nama_supplier']}) | Sisa: Rp {d['sisa']:,.0f} | Jatuh Tempo: {d['jatuh_tempo']}"
+                        f"{d['no_po_supplier']}{om_tag} ({d['nama_supplier']}) | Sisa: Rp {d['sisa']:,.0f} | Jatuh Tempo: {d['jatuh_tempo']}"
                     ).classes("text-xs font-semibold text-rose-700" if d["overdue"] else "text-xs")
                     with ui.row().classes("gap-1"):
                         def bayar_cepat_sup(item=d["obj"], sisa_val=d["sisa"]):

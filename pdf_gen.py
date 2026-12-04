@@ -1624,3 +1624,270 @@ def generate_ppic_progress_schedule_pdf(
     pdf.cell(sig_w3, 6.0, "Quality assurance", border=1, align="C")
 
     return bytes(pdf.output())
+
+
+# ==============================================================================
+# FORM ORDER MATERIAL — A4 PORTRAIT DENGAN LOGO PT MANNA & WATERMARK URGENT
+# ==============================================================================
+def generate_order_material_pdf(mo, company=None) -> bytes:
+    """Generate Form Order Material ukuran A4 Portrait dengan Logo PT MANNA.
+
+    Kolom tabel: NO | DIMENSI | SPEK MAT. | QTY.
+    Mendukung Hide/Unhide Watermark 'URGENT' serta blok Tanggal, Tanda Tangan,
+    dan Nama (Engineering & PPIC) di bagian bawah dokumen.
+    """
+    profile = _resolve_company(company)
+    logo_path = models.resolve_company_logo_path(profile)
+
+    def _get(key: str, default=""):
+        if isinstance(mo, dict):
+            v = mo.get(key, default)
+            return default if v is None else v
+        v = getattr(mo, key, default)
+        return default if v is None else v
+
+    no_order = str(_get("no_order", "") or "-").strip()
+    tanggal_val = _get("tanggal", date.today())
+    kota = str(_get("kota", "Bekasi") or "Bekasi").strip()
+    ref_po = str(_get("referensi_po_customer", "") or "").strip()
+    keterangan = str(_get("keterangan", "") or "").strip()
+    show_urgent = bool(_get("show_urgent", False))
+    nama_pemohon = str(_get("nama_pemohon", "") or "").strip() or "Engineering & PPIC"
+    jabatan_pemohon = str(_get("jabatan_pemohon", "Engineering & PPIC") or "Engineering & PPIC").strip()
+
+    items = services.get_material_order_items(mo)
+    if not items:
+        items = [{"dimensi": "-", "spek_material": "-", "qty": 1, "satuan": "pcs"}]
+
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=False)
+    pdf.set_margins(15.0, 12.0, 15.0)
+
+    # Lebar kolom tabel (total = 180.0 mm pada A4 margin 15 mm)
+    col_x0 = 15.0
+    w_no = 14.0
+    w_dim = 56.0
+    w_spek = 80.0
+    w_qty = 30.0
+    total_w = w_no + w_dim + w_spek + w_qty
+
+    def _draw_urgent_watermark() -> None:
+        if not show_urgent:
+            return
+        # Watermark diagonal besar di tengah halaman A4 (transparan merah)
+        with pdf.local_context(fill_opacity=0.14):
+            pdf.set_text_color(220, 38, 38)
+            pdf.set_font("Helvetica", "B", 72)
+            with pdf.rotation(35, x=105.0, y=155.0):
+                pdf.set_xy(25.0, 138.0)
+                pdf.cell(160.0, 32.0, "URGENT", border=0, align="C")
+        # Stempel kotak URGENT di pojok kanan atas
+        pdf.set_draw_color(220, 38, 38)
+        pdf.set_text_color(220, 38, 38)
+        pdf.set_line_width(0.8)
+        pdf.rect(162.0, 44.0, 33.0, 10.0)
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.set_xy(162.0, 45.2)
+        pdf.cell(33.0, 7.6, "URGENT", border=0, align="C")
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_line_width(0.3)
+
+    def _draw_kop_header() -> float:
+        top_y = 12.0
+        logo_w = 22.0
+        logo_bottom = top_y
+        if logo_path and logo_path.is_file():
+            pdf.image(str(logo_path), x=15.0, y=top_y, w=logo_w)
+            logo_bottom = top_y + logo_w
+            tx = 41.0
+            tw = 154.0
+        else:
+            tx = 15.0
+            tw = 180.0
+
+        pdf.set_xy(tx, top_y + 1.0)
+        pdf.set_font("Helvetica", "B", 13.5)
+        pdf.set_text_color(20, 35, 65)
+        pdf.multi_cell(tw, 5.8, _safe_text(profile.nama_perusahaan), align="L")
+
+        pdf.set_x(tx)
+        pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_text_color(60, 60, 60)
+        pdf.multi_cell(tw, 4.3, _safe_text(profile.alamat), align="L")
+
+        meta_parts = []
+        if getattr(profile, "telepon", ""):
+            meta_parts.append(f"Telp: {profile.telepon}")
+        if getattr(profile, "email", ""):
+            meta_parts.append(f"Email: {profile.email}")
+        if meta_parts:
+            pdf.set_x(tx)
+            pdf.set_font("Helvetica", "", 8.0)
+            pdf.multi_cell(tw, 4.0, _safe_text("  |  ".join(meta_parts)), align="L")
+
+        div_y = max(pdf.get_y(), logo_bottom) + 2.5
+        pdf.set_draw_color(30, 58, 138)
+        pdf.set_line_width(0.75)
+        pdf.line(15.0, div_y, 195.0, div_y)
+        pdf.set_line_width(0.22)
+        pdf.line(15.0, div_y + 1.3, 195.0, div_y + 1.3)
+
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_line_width(0.3)
+        return div_y + 5.0
+
+    def _draw_table_header(y_pos: float) -> float:
+        hdr_h = 8.5
+        pdf.set_fill_color(235, 240, 248)
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.35)
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("Helvetica", "B", 9.5)
+        cols = [
+            (w_no, "NO"),
+            (w_dim, "DIMENSI"),
+            (w_spek, "SPEK MAT."),
+            (w_qty, "QTY"),
+        ]
+        cx = col_x0
+        for cw, lbl in cols:
+            pdf.rect(cx, y_pos, cw, hdr_h, style="DF")
+            pdf.set_xy(cx, y_pos + 1.0)
+            pdf.cell(cw, hdr_h - 2.0, lbl, border=0, align="C")
+            cx += cw
+        return y_pos + hdr_h
+
+    pdf.add_page()
+    y = _draw_kop_header()
+    _draw_urgent_watermark()
+
+    # Judul Dokumen
+    pdf.set_font("Helvetica", "B", 14.5)
+    pdf.set_text_color(15, 23, 42)
+    pdf.set_xy(15.0, y)
+    pdf.cell(total_w, 8.0, "FORM ORDER MATERIAL", border=0, align="C")
+    y += 10.5
+
+    # Metadata blok
+    pdf.set_font("Helvetica", "", 9.5)
+    pdf.set_text_color(0, 0, 0)
+    meta_rows = [
+        ("No. Order Material", no_order),
+        ("Tanggal", _fmt_date_id_long(tanggal_val)),
+    ]
+    if ref_po:
+        meta_rows.append(("Ref. PO Customer", ref_po))
+    if keterangan:
+        meta_rows.append(("Keterangan", keterangan))
+
+    for lbl, val in meta_rows:
+        pdf.set_xy(15.0, y)
+        pdf.set_font("Helvetica", "B", 9.5)
+        pdf.cell(38.0, 5.4, f"{lbl}", border=0, align="L")
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.cell(4.0, 5.4, ":", border=0, align="C")
+        pdf.multi_cell(total_w - 42.0, 5.4, _safe_text(val), border=0, align="L")
+        y = max(y + 5.4, pdf.get_y())
+
+    y += 3.5
+    y = _draw_table_header(y)
+
+    # Render baris item material
+    max_body_y = 228.0
+    line_h = 5.0
+    min_row_h = 8.0
+    pdf.set_font("Helvetica", "", 9.2)
+
+    for idx, it in enumerate(items, start=1):
+        dim_txt = str(it.get("dimensi", "") or "-")
+        spek_txt = str(it.get("spek_material", "") or "-")
+        qty_v = int(it.get("qty", 1) or 1)
+        sat_txt = str(it.get("satuan", "pcs") or "pcs").strip()
+        qty_disp = f"{qty_v:,} {sat_txt}".strip()
+
+        pdf.set_font("Helvetica", "", 9.2)
+        dim_lines = _wrap_text_lines(pdf, dim_txt, w_dim - 3.0)
+        spek_lines = _wrap_text_lines(pdf, spek_txt, w_spek - 3.0)
+        qty_lines = _wrap_text_lines(pdf, qty_disp, w_qty - 2.0)
+
+        max_ln = max(len(dim_lines), len(spek_lines), len(qty_lines), 1)
+        row_h = max(min_row_h, max_ln * line_h + 2.6)
+
+        if y + row_h > max_body_y:
+            pdf.add_page()
+            y = _draw_kop_header()
+            _draw_urgent_watermark()
+            y = _draw_table_header(y + 2.0)
+
+        pdf.set_draw_color(0, 0, 0)
+        pdf.set_line_width(0.32)
+        pdf.set_font("Helvetica", "", 9.2)
+        specs = [
+            (w_no, [str(idx)], "C", 0.0),
+            (w_dim, dim_lines, "L", 1.8),
+            (w_spek, spek_lines, "L", 1.8),
+            (w_qty, qty_lines, "C", 1.0),
+        ]
+        cx = col_x0
+        for cw, lines, align, pad in specs:
+            pdf.rect(cx, y, cw, row_h)
+            blk_h = len(lines) * line_h
+            ty = y + (row_h - blk_h) / 2.0
+            for ln in lines:
+                if align == "L":
+                    pdf.set_xy(cx + pad, ty)
+                    pdf.cell(cw - 2 * pad, line_h, ln, border=0, align="L")
+                else:
+                    pdf.set_xy(cx, ty)
+                    pdf.cell(cw, line_h, ln, border=0, align="C")
+                ty += line_h
+            cx += cw
+        y += row_h
+
+    # Baris kosong tambahan agar form A4 tampak proporsional (minimal 10 baris di halaman)
+    blank_target_y = min(max_body_y - 6.0, max(y, 178.0))
+    while y + min_row_h <= blank_target_y:
+        cx = col_x0
+        for cw in (w_no, w_dim, w_spek, w_qty):
+            pdf.rect(cx, y, cw, min_row_h)
+            cx += cw
+        y += min_row_h
+
+    # Blok Bawah: Tanggal, Tanda Tangan, Nama (Engineering & PPIC)
+    sig_y = max(y + 12.0, 232.0)
+    if sig_y > 250.0:
+        pdf.add_page()
+        _draw_kop_header()
+        _draw_urgent_watermark()
+        sig_y = 60.0
+
+    sig_w = 72.0
+    sig_x = 195.0 - sig_w
+    tgl_long = _fmt_date_id_long(tanggal_val)
+
+    pdf.set_font("Helvetica", "", 10.0)
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_xy(sig_x, sig_y)
+    pdf.cell(sig_w, 5.5, _safe_text(f"{kota}, {tgl_long}"), border=0, align="C")
+
+    pdf.set_xy(sig_x, sig_y + 6.0)
+    pdf.cell(sig_w, 5.5, "Diajukan oleh,", border=0, align="C")
+
+    # Ruang tanda tangan basah (20 mm)
+    pdf.set_draw_color(80, 80, 80)
+    pdf.set_line_width(0.3)
+    pdf.line(sig_x + 8.0, sig_y + 32.0, sig_x + sig_w - 8.0, sig_y + 32.0)
+
+    pdf.set_font("Helvetica", "B", 10.0)
+    pdf.set_xy(sig_x, sig_y + 33.0)
+    pdf.cell(sig_w, 5.5, _safe_text(nama_pemohon), border=0, align="C")
+
+    pdf.set_font("Helvetica", "", 9.0)
+    pdf.set_text_color(60, 60, 60)
+    pdf.set_xy(sig_x, sig_y + 38.5)
+    pdf.cell(sig_w, 5.0, _safe_text(jabatan_pemohon), border=0, align="C")
+
+    return bytes(pdf.output())
+

@@ -21,6 +21,7 @@ from models import (
     DEFAULT_COMPANY_ADDRESS,
     DEFAULT_COMPANY_NAME,
     JobOrder,
+    MaterialOrder,
     PajakPPh21,
     PurchaseOrderSupplier,
     SalesQuotation,
@@ -30,6 +31,7 @@ from models import (
     VALID_KAS_JENIS,
     VALID_KAS_KATEGORI,
     VALID_KAS_METODE,
+    VALID_MATERIAL_ORDER_STATUS,
     VALID_PPH21_CATEGORIES,
     VALID_PPIC_STAGES,
     VALID_ROLES,
@@ -1618,6 +1620,7 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
     kontak = str(data.get("kontak_supplier", "")).strip()
     alamat_sup = str(data.get("alamat_supplier", "")).strip() or cari_alamat_supplier(nama_supplier)
     ref_po_cust = str(data.get("referensi_po_customer", "")).strip()
+    no_om_asal = str(data.get("no_order_material_asal", "")).strip()
     status_bayar = hitung_status_bayar_supplier(total_nilai, dibayar)
 
     with Session(models.engine) as session:
@@ -1625,6 +1628,14 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
             select(PurchaseOrderSupplier).where(PurchaseOrderSupplier.no_po_supplier == no_po)
         ).first():
             return None, f"Nomor PO Supplier '{no_po}' sudah terdaftar."
+
+        linked_mo = None
+        if no_om_asal:
+            linked_mo = session.exec(
+                select(MaterialOrder).where(MaterialOrder.no_order == no_om_asal)
+            ).first()
+            if linked_mo and not ref_po_cust and linked_mo.referensi_po_customer:
+                ref_po_cust = linked_mo.referensi_po_customer
 
         po_sup = PurchaseOrderSupplier(
             no_po_supplier=no_po,
@@ -1634,6 +1645,7 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
             kontak_supplier=kontak,
             alamat_supplier=alamat_sup,
             referensi_po_customer=ref_po_cust,
+            no_order_material_asal=no_om_asal,
             deskripsi_barang=summary["deskripsi"],
             spesifikasi_produk=summary["spesifikasi"],
             items_json=summary["items_json"],
@@ -1647,10 +1659,15 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
             dicatat_oleh=user.get("username", ""),
         )
         session.add(po_sup)
+        if linked_mo:
+            linked_mo.status = "Diproses PO"
+            linked_mo.no_po_supplier_terkait = po_sup.no_po_supplier
+            linked_mo.diubah_oleh = user.get("username", "")
+        om_note = f" [dari Order Material {no_om_asal}]" if no_om_asal else ""
         catat_log(
             session,
             user,
-            f"Membuat PO Supplier {po_sup.no_po_supplier} ke {po_sup.nama_supplier} ({len(items)} item, Total Rp {po_sup.total_nilai:,.0f})",
+            f"Membuat PO Supplier {po_sup.no_po_supplier} ke {po_sup.nama_supplier} ({len(items)} item, Total Rp {po_sup.total_nilai:,.0f}){om_note}",
         )
         try:
             session.commit()
@@ -1864,6 +1881,7 @@ def rekap_piutang_supplier() -> dict:
         details.append({
             "id": item.id,
             "no_po_supplier": item.no_po_supplier,
+            "no_order_material_asal": getattr(item, "no_order_material_asal", "") or "",
             "nama_supplier": item.nama_supplier,
             "deskripsi_barang": item.deskripsi_barang,
             "tanggal_po": item.tanggal_po.strftime("%d-%m-%Y"),
@@ -1888,6 +1906,277 @@ def rekap_piutang_supplier() -> dict:
         "per_supplier": ringkasan_per_supplier,
         "details": details,
     }
+
+
+# --- MODUL FORM ORDER MATERIAL (PPIC BUAT PERMINTAAN, STAF 1 & OWNER EDIT & INTEGRASI PO SUPPLIER) ---
+def normalize_material_order_items(raw_items: Optional[list[dict]]) -> tuple[list[dict], str]:
+    """Validasi & normalisasi daftar baris Form Order Material: (DIMENSI, SPEK MAT., QTY, SATUAN)."""
+    if not isinstance(raw_items, list) or len(raw_items) == 0:
+        return [], "Minimal harus ada 1 baris material pada Form Order Material."
+
+    cleaned: list[dict] = []
+    for idx, it in enumerate(raw_items, start=1):
+        dimensi = str(it.get("dimensi", "") or "").strip()
+        spek = str(it.get("spek_material", it.get("spek", "")) or "").strip()
+        satuan = str(it.get("satuan", "pcs") or "pcs").strip() or "pcs"
+        if not dimensi and not spek:
+            return [], f"Baris ke-{idx}: minimal Dimensi atau Spek Material wajib diisi."
+        try:
+            qty = int(it.get("qty", 0))
+        except (TypeError, ValueError):
+            return [], f"Baris ke-{idx}: QTY harus berupa angka bulat valid."
+        if qty <= 0:
+            return [], f"Baris ke-{idx}: QTY harus lebih besar dari 0."
+        cleaned.append(
+            {
+                "dimensi": dimensi,
+                "spek_material": spek,
+                "qty": qty,
+                "satuan": satuan,
+            }
+        )
+    return cleaned, ""
+
+
+def get_material_order_items(mo) -> list[dict]:
+    """Ambil daftar item dari MaterialOrder (atau dict draft)."""
+    if isinstance(mo, dict):
+        raw = mo.get("items")
+        if isinstance(raw, list):
+            return [
+                {
+                    "dimensi": str(it.get("dimensi", "") or "").strip(),
+                    "spek_material": str(it.get("spek_material", it.get("spek", "")) or "").strip(),
+                    "qty": max(1, int(it.get("qty", 1) or 1)),
+                    "satuan": str(it.get("satuan", "pcs") or "pcs").strip() or "pcs",
+                }
+                for it in raw
+            ]
+        return []
+    raw_json = getattr(mo, "items_json", "") or ""
+    if raw_json and raw_json != "[]":
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, list):
+                return [
+                    {
+                        "dimensi": str(it.get("dimensi", "") or "").strip(),
+                        "spek_material": str(it.get("spek_material", it.get("spek", "")) or "").strip(),
+                        "qty": max(1, int(it.get("qty", 1) or 1)),
+                        "satuan": str(it.get("satuan", "pcs") or "pcs").strip() or "pcs",
+                    }
+                    for it in parsed
+                ]
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    return []
+
+
+def order_material_ke_po_items(mo) -> list[dict]:
+    """Konversi item Form Order Material ke format item PO Supplier (siap diisi harga oleh Staf 1)."""
+    out: list[dict] = []
+    for it in get_material_order_items(mo):
+        nama_item = it["spek_material"] or it["dimensi"] or "Material"
+        spesifikasi = it["dimensi"] if it["spek_material"] else ""
+        out.append(
+            {
+                "nama_item": nama_item,
+                "spesifikasi": spesifikasi,
+                "qty": it["qty"],
+                "satuan": it["satuan"] or "pcs",
+                "harga_satuan": 0.0,
+            }
+        )
+    return out
+
+
+def sarankan_no_order_material() -> str:
+    """Hasilkan saran nomor otomatis Form Order Material, mis. OM-MANNA/001/12/2026."""
+    today = date.today()
+    with Session(models.engine) as session:
+        count = len(session.exec(select(MaterialOrder)).all())
+    return f"OM-MANNA/{count + 1:03d}/{today.month:02d}/{today.year}"
+
+
+def daftar_order_material(status: Optional[str] = None) -> list[MaterialOrder]:
+    with Session(models.engine) as session:
+        stmt = select(MaterialOrder).order_by(MaterialOrder.id.desc())
+        if status:
+            stmt = stmt.where(MaterialOrder.status == status)
+        return list(session.exec(stmt).all())
+
+
+def _parse_material_order_payload(user: dict, data: dict) -> tuple[Optional[dict], str]:
+    no_order = str(data.get("no_order", "")).strip()
+    if not no_order:
+        return None, "Nomor Form Order Material wajib diisi."
+
+    items, err = normalize_material_order_items(data.get("items"))
+    if err or not items:
+        return None, err
+
+    raw_tgl = data.get("tanggal")
+    if isinstance(raw_tgl, date):
+        tanggal = raw_tgl
+    elif raw_tgl:
+        try:
+            tanggal = date.fromisoformat(str(raw_tgl).strip())
+        except ValueError:
+            return None, "Format tanggal Order Material tidak valid (gunakan YYYY-MM-DD)."
+    else:
+        tanggal = date.today()
+
+    total_qty = sum(it["qty"] for it in items)
+    first_label = " / ".join(p for p in (items[0]["spek_material"], items[0]["dimensi"]) if p) or "Material"
+    ringkasan = first_label if len(items) == 1 else f"{first_label} (+{len(items) - 1} material lainnya)"
+
+    nama_pemohon = str(data.get("nama_pemohon", "") or "").strip() or str(user.get("nama", "") or "").strip() or "Engineering & PPIC"
+    jabatan_pemohon = str(data.get("jabatan_pemohon", "") or "").strip() or "Engineering & PPIC"
+
+    return {
+        "no_order": no_order,
+        "tanggal": tanggal,
+        "kota": str(data.get("kota", "Bekasi") or "Bekasi").strip() or "Bekasi",
+        "referensi_po_customer": str(data.get("referensi_po_customer", "") or "").strip(),
+        "keterangan": str(data.get("keterangan", "") or "").strip(),
+        "items_json": json.dumps(items, ensure_ascii=False),
+        "ringkasan_material": ringkasan,
+        "total_qty": total_qty,
+        "show_urgent": bool(data.get("show_urgent", False)),
+        "nama_pemohon": nama_pemohon,
+        "jabatan_pemohon": jabatan_pemohon,
+        "items": items,
+    }, ""
+
+
+def buat_order_material(user: dict, data: dict) -> tuple[Optional[MaterialOrder], str]:
+    if not _has_role(user, ("owner", "ppic", "sales")):
+        return None, "Akses ditolak: hanya Engineering & PPIC, Staf 1, atau Owner yang dapat membuat Form Order Material."
+
+    parsed, err = _parse_material_order_payload(user, data)
+    if err or not parsed:
+        return None, err
+
+    with Session(models.engine) as session:
+        if session.exec(select(MaterialOrder).where(MaterialOrder.no_order == parsed["no_order"])).first():
+            return None, f"Nomor Order Material '{parsed['no_order']}' sudah digunakan."
+
+        mo = MaterialOrder(
+            no_order=parsed["no_order"],
+            tanggal=parsed["tanggal"],
+            kota=parsed["kota"],
+            referensi_po_customer=parsed["referensi_po_customer"],
+            keterangan=parsed["keterangan"],
+            items_json=parsed["items_json"],
+            ringkasan_material=parsed["ringkasan_material"],
+            total_qty=parsed["total_qty"],
+            show_urgent=parsed["show_urgent"],
+            nama_pemohon=parsed["nama_pemohon"],
+            jabatan_pemohon=parsed["jabatan_pemohon"],
+            status="Diminta",
+            dibuat_oleh=user.get("username", ""),
+            diubah_oleh=user.get("username", ""),
+        )
+        session.add(mo)
+        urg = " [URGENT]" if mo.show_urgent else ""
+        catat_log(
+            session,
+            user,
+            f"Membuat Form Order Material {mo.no_order}{urg} ({len(parsed['items'])} item, Total Qty {mo.total_qty})",
+        )
+        try:
+            session.commit()
+            session.refresh(mo)
+            return mo, f"Form Order Material '{mo.no_order}' berhasil disimpan!"
+        except IntegrityError:
+            session.rollback()
+            return None, f"Nomor Order Material '{parsed['no_order']}' sudah digunakan."
+
+
+def edit_order_material(user: dict, mo_id: int, data: dict) -> tuple[Optional[MaterialOrder], str]:
+    if not _has_role(user, ("owner", "ppic", "sales")):
+        return None, "Akses ditolak: hanya Staf 1, Engineering & PPIC, atau Owner yang dapat mengedit Form Order Material."
+
+    parsed, err = _parse_material_order_payload(user, data)
+    if err or not parsed:
+        return None, err
+
+    with Session(models.engine) as session:
+        mo = session.get(MaterialOrder, mo_id)
+        if not mo:
+            return None, "Data Form Order Material tidak ditemukan."
+
+        no_baru = parsed["no_order"]
+        if no_baru != mo.no_order:
+            if session.exec(select(MaterialOrder).where(MaterialOrder.no_order == no_baru)).first():
+                return None, f"Nomor Order Material '{no_baru}' sudah digunakan."
+
+        old_no = mo.no_order
+        mo.no_order = no_baru
+        mo.tanggal = parsed["tanggal"]
+        mo.kota = parsed["kota"]
+        mo.referensi_po_customer = parsed["referensi_po_customer"]
+        mo.keterangan = parsed["keterangan"]
+        mo.items_json = parsed["items_json"]
+        mo.ringkasan_material = parsed["ringkasan_material"]
+        mo.total_qty = parsed["total_qty"]
+        mo.show_urgent = parsed["show_urgent"]
+        mo.nama_pemohon = parsed["nama_pemohon"]
+        mo.jabatan_pemohon = parsed["jabatan_pemohon"]
+        mo.diubah_oleh = user.get("username", "")
+
+        new_status = str(data.get("status", "") or "").strip()
+        if new_status in VALID_MATERIAL_ORDER_STATUS:
+            mo.status = new_status
+
+        # Jika nomor order diubah dan sudah tertaut ke PO Supplier, sinkronkan referensinya
+        if old_no != no_baru:
+            linked_pos = session.exec(
+                select(PurchaseOrderSupplier).where(PurchaseOrderSupplier.no_order_material_asal == old_no)
+            ).all()
+            for po in linked_pos:
+                po.no_order_material_asal = no_baru
+
+        catat_log(
+            session,
+            user,
+            f"Mengedit Form Order Material {mo.no_order} ({len(parsed['items'])} item, Urgent={mo.show_urgent})",
+        )
+        session.commit()
+        session.refresh(mo)
+        return mo, f"Form Order Material '{mo.no_order}' berhasil diperbarui!"
+
+
+def batalkan_order_material(user: dict, mo_id: int) -> tuple[bool, str]:
+    if not _has_role(user, ("owner", "ppic", "sales")):
+        return False, "Akses ditolak."
+    with Session(models.engine) as session:
+        mo = session.get(MaterialOrder, mo_id)
+        if not mo:
+            return False, "Data Form Order Material tidak ditemukan."
+        if mo.status == "Diproses PO":
+            return False, "Order Material sudah diproses menjadi PO Supplier."
+        mo.status = "Dibatalkan"
+        mo.diubah_oleh = user.get("username", "")
+        catat_log(session, user, f"Membatalkan Form Order Material {mo.no_order}")
+        session.commit()
+        return True, f"Form Order Material '{mo.no_order}' dibatalkan."
+
+
+def hapus_order_material(user: dict, mo_id: int) -> tuple[bool, str]:
+    if not _has_role(user, ("owner", "ppic", "sales")):
+        return False, "Akses ditolak."
+    with Session(models.engine) as session:
+        mo = session.get(MaterialOrder, mo_id)
+        if not mo:
+            return False, "Data Form Order Material tidak ditemukan."
+        if mo.status == "Diproses PO" and not _has_role(user, ("owner", "sales")):
+            return False, "Order Material yang sudah diproses menjadi PO hanya dapat dihapus oleh Staf 1 atau Owner."
+        no_ord = mo.no_order
+        catat_log(session, user, f"Menghapus Form Order Material {no_ord}")
+        session.delete(mo)
+        session.commit()
+        return True, f"Form Order Material '{no_ord}' berhasil dihapus."
 
 
 def rekap_piutang_customer() -> dict:
