@@ -207,6 +207,17 @@ class Customer(SQLModel, table=True):
     telepon: str = ""
 
 
+# --- 3B. Master Supplier ---
+class Supplier(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    kode_supplier: str = Field(unique=True, index=True)
+    nama_supplier: str
+    pic: str = ""
+    npwp: str = ""
+    telepon: str = ""
+    alamat: str = ""
+
+
 # --- 4. Modul Penawaran & Pajak Barang (Staf 2) ---
 class SalesQuotation(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -290,6 +301,7 @@ class PurchaseOrderSupplier(SQLModel, table=True):
     jatuh_tempo: date
     nama_supplier: str
     kontak_supplier: str = ""
+    alamat_supplier: str = ""
     referensi_po_customer: str = ""  # Opsional: ditautkan ke No. PO Masuk customer
     deskripsi_barang: str
     spesifikasi_produk: str = ""     # Ringkasan spesifikasi barang/material (mendukung multi-item)
@@ -347,6 +359,7 @@ def _migrate_schema(target_engine) -> None:
         "purchaseordersupplier": [
             ("spesifikasi_produk", "TEXT DEFAULT ''"),
             ("items_json", "TEXT DEFAULT '[]'"),
+            ("alamat_supplier", "TEXT DEFAULT ''"),
         ],
         "salesquotation": [
             ("kota", "VARCHAR DEFAULT 'Bekasi'"),

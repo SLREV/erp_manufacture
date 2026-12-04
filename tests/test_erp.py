@@ -244,6 +244,23 @@ def test_customer_crud_and_rbac(erp_env):
     dup, _ = services.buat_customer(staf1, {"kode_klien": "CL-001", "nama_perusahaan": "PT Lain"})
     assert dup is None
 
+    # PPIC cannot edit customer; Owner and Staf 1/2 can edit customer
+    assert services.edit_customer(ppic, c.id, {"kode_klien": "CL-001", "nama_perusahaan": "Hack"})[0] is None
+    edited, emsg = services.edit_customer(
+        owner,
+        c.id,
+        {
+            "kode_klien": "CL-001",
+            "nama_perusahaan": "PT Maju Presisi Utama",
+            "npwp": "01.234.567.8-901.000",
+            "telepon": "021-88889999",
+            "alamat": "Jl. Industri Baru No. 88, Bekasi",
+        },
+    )
+    assert edited is not None, emsg
+    assert edited.nama_perusahaan == "PT Maju Presisi Utama"
+    assert services.cari_alamat_klien("PT Maju Presisi Utama") == "Jl. Industri Baru No. 88, Bekasi"
+
     # Only owner can delete
     ok, _ = services.hapus_customer(staf1, c.id)
     assert not ok
@@ -1200,4 +1217,113 @@ def test_penawaran_multi_item_format_manna_and_pdf(erp_env):
     # Delete quotation works for Staf 2
     ok_del, _ = services.hapus_penawaran(staf2, updated.id)
     assert ok_del
+
+
+def test_master_supplier_crud_po_and_surat_jalan(erp_env):
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # PPIC blocked from creating/editing Master Supplier
+    sup_denied, _ = services.buat_supplier(ppic, {"kode_supplier": "SUP-X", "nama_supplier": "CV X"})
+    assert sup_denied is None
+
+    # Staf 1 creates Master Supplier with full address
+    sup, msg = services.buat_supplier(
+        staf1,
+        {
+            "kode_supplier": "SUP-001",
+            "nama_supplier": "PT Baja Makmur Sejahtera",
+            "pic": "Bp. Hendra",
+            "telepon": "021-88991122",
+            "npwp": "01.234.567.8-401.000",
+            "alamat": "Jl. Raya Narogong Km 12, Bekasi Timur",
+        },
+    )
+    assert sup is not None, msg
+    assert services.cari_alamat_supplier("PT Baja Makmur Sejahtera") == "Jl. Raya Narogong Km 12, Bekasi Timur"
+
+    # Duplicate code rejected
+    dup, _ = services.buat_supplier(staf2, {"kode_supplier": "SUP-001", "nama_supplier": "Other"})
+    assert dup is None
+
+    # Staf 1 edits supplier address
+    sup_upd, msg_u = services.edit_supplier(
+        staf1,
+        sup.id,
+        {
+            "kode_supplier": "SUP-001",
+            "nama_supplier": "PT Baja Makmur Sejahtera",
+            "pic": "Bp. Hendra",
+            "telepon": "021-88991122",
+            "alamat": "Kawasan Industri Jababeka Blok C-15, Cikarang",
+        },
+    )
+    assert sup_upd is not None, msg_u
+    assert services.cari_alamat_supplier("PT Baja Makmur Sejahtera") == "Kawasan Industri Jababeka Blok C-15, Cikarang"
+
+    # Non-owner cannot delete Master Supplier
+    assert not services.hapus_supplier(staf1, sup.id)[0]
+
+    # Creating PO Supplier auto-fills alamat_supplier from Master Supplier when omitted
+    po_sup, msg_p = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-ADDR-01",
+            "nama_supplier": "PT Baja Makmur Sejahtera",
+            "kontak_supplier": "Bp. Hendra / 021-88991122",
+            "jatuh_tempo": str(date.today() + timedelta(days=14)),
+            "items": [
+                {
+                    "nama_item": "Plat S45C",
+                    "spesifikasi": "Tebal 20mm x 1000x2000mm",
+                    "qty": 2,
+                    "satuan": "lembar",
+                    "harga_satuan": 2_000_000,
+                }
+            ],
+        },
+    )
+    assert po_sup is not None, msg_p
+    assert po_sup.alamat_supplier == "Kawasan Industri Jababeka Blok C-15, Cikarang"
+
+    # PO Supplier PDFs (Form Jadi & Kop) and Surat Jalan ke Supplier PDFs (Form Jadi & Kop) all succeed
+    po_form = pdf_gen.generate_po_supplier_preprinted_pdf(po_sup)
+    po_kop = pdf_gen.generate_po_supplier_pdf(po_sup)
+    sj_sup_form = pdf_gen.generate_surat_jalan_po_supplier_pdf(po_sup, no_pol="B 1234 XYZ", preprinted=True)
+    sj_sup_kop = pdf_gen.generate_surat_jalan_po_supplier_pdf(po_sup, preprinted=False)
+    for blob in (po_form, po_kop, sj_sup_form, sj_sup_kop):
+        assert blob.startswith(b"%PDF-") and len(blob) > 1_000
+
+    # Surat Jalan for a Customer PO can also target a Master Supplier (e.g., subkon/heat treatment)
+    jo, _ = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-SUBKON-01",
+            "nama_klien": "PT Klien Utama",
+            "deadline": str(date.today() + timedelta(days=7)),
+            "items": [{"nama_item": "Shaft S45C", "spesifikasi": "Hardening", "qty": 5, "satuan": "pcs", "harga_satuan": 400_000}],
+        },
+    )
+    sj_to_sup = pdf_gen.generate_surat_jalan_preprinted_pdf(
+        jo,
+        qty_kirim=5,
+        tujuan_nama=sup_upd.nama_supplier,
+        tujuan_alamat=sup_upd.alamat,
+    )
+    sj_kop_to_sup = pdf_gen.generate_dokumen_pdf(
+        jo,
+        "SURAT JALAN",
+        qty_kirim=5,
+        tujuan_nama=sup_upd.nama_supplier,
+        tujuan_alamat=sup_upd.alamat,
+    )
+    assert sj_to_sup.startswith(b"%PDF-") and len(sj_to_sup) > 1_000
+    assert sj_kop_to_sup.startswith(b"%PDF-") and len(sj_kop_to_sup) > 1_000
+
+    # Owner can delete Master Supplier
+    ok_del_sup, _ = services.hapus_supplier(owner, sup.id)
+    assert ok_del_sup
+
 

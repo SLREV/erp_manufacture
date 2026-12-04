@@ -169,7 +169,14 @@ def _render_multi_wrap_row(pdf: FPDF, col_specs: list[tuple[float, str, str]], l
     pdf.set_xy(x_start, y_start + row_h)
 
 
-def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0, company: Optional[models.CompanyProfile] = None) -> bytes:
+def generate_dokumen_pdf(
+    jo,
+    jenis: str,
+    qty_kirim: int = 0,
+    company: Optional[models.CompanyProfile] = None,
+    tujuan_nama: str = "",
+    tujuan_alamat: str = "",
+) -> bytes:
     jenis_norm = (jenis or "").strip().upper()
     if jenis_norm not in {"SURAT JALAN", "INVOICE"}:
         raise ValueError(f"Jenis dokumen tidak didukung: {jenis}")
@@ -181,13 +188,30 @@ def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0, company: Optional[m
     pdf.add_page()
     _render_header(pdf, jenis_norm, company=profile)
 
+    nama_tujuan_final = (tujuan_nama or "").strip() or jo.nama_klien
+    alamat_tujuan_final = (tujuan_alamat or "").strip()
+    if not alamat_tujuan_final:
+        if (tujuan_nama or "").strip():
+            alamat_tujuan_final = (
+                services.cari_alamat_supplier(nama_tujuan_final)
+                or services.cari_alamat_klien(nama_tujuan_final)
+            )
+        else:
+            alamat_tujuan_final = services.cari_alamat_klien(jo.nama_klien)
+
     # Informasi PO
     meta_rows = [
         ("Nomor PO / SPK", jo.no_po),
-        ("Kepada Klien", jo.nama_klien),
-        ("Tanggal PO", _fmt_date(getattr(jo, "tanggal_po", date.today()))),
-        ("Deadline", _fmt_date(jo.deadline)),
+        ("Kepada", nama_tujuan_final),
     ]
+    if alamat_tujuan_final:
+        meta_rows.append(("Alamat", alamat_tujuan_final))
+    meta_rows.extend(
+        [
+            ("Tanggal PO", _fmt_date(getattr(jo, "tanggal_po", date.today()))),
+            ("Deadline", _fmt_date(jo.deadline)),
+        ]
+    )
     if jenis_norm == "INVOICE":
         meta_rows.append(("Status Bayar", getattr(jo, "status_bayar", "-")))
 
@@ -195,7 +219,7 @@ def generate_dokumen_pdf(jo, jenis: str, qty_kirim: int = 0, company: Optional[m
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(45, 7, _safe_text(label), border=0)
         pdf.set_font("Helvetica", "", 10)
-        pdf.cell(0, 7, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.multi_cell(0, 7, _safe_text(f": {val}"), border=0, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(5)
 
     # Header Tabel (Total Lebar = 190mm)
@@ -818,14 +842,19 @@ def generate_po_supplier_pdf(po_sup, company: Optional[models.CompanyProfile] = 
     pdf.add_page()
     _render_header(pdf, "PURCHASE ORDER (PO SUPPLIER)", company=profile)
 
+    alamat_sup = (getattr(po_sup, "alamat_supplier", "") or "").strip() or services.cari_alamat_supplier(
+        po_sup.nama_supplier
+    )
     meta_rows = [
         ("Nomor PO Supplier", po_sup.no_po_supplier),
         ("Tanggal PO", _fmt_date(po_sup.tanggal_po)),
         ("Jatuh Tempo", _fmt_date(po_sup.jatuh_tempo)),
         ("Kepada Supplier", po_sup.nama_supplier),
     ]
+    if alamat_sup:
+        meta_rows.append(("Alamat Supplier", alamat_sup))
     if getattr(po_sup, "kontak_supplier", ""):
-        meta_rows.append(("Kontak / Alamat", po_sup.kontak_supplier))
+        meta_rows.append(("Kontak / PIC", po_sup.kontak_supplier))
     if getattr(po_sup, "referensi_po_customer", ""):
         meta_rows.append(("Ref. PO Customer", po_sup.referensi_po_customer))
     meta_rows.append(("Status Bayar", po_sup.status_bayar))
@@ -834,7 +863,7 @@ def generate_po_supplier_pdf(po_sup, company: Optional[models.CompanyProfile] = 
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(45, 6.5, _safe_text(label), border=0)
         pdf.set_font("Helvetica", "", 10)
-        pdf.cell(0, 6.5, _safe_text(f": {val}"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.multi_cell(0, 6.5, _safe_text(f": {val}"), border=0, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(5)
 
     subtotal = round(sum(float(it["subtotal"]) for it in items), 2)
@@ -1008,11 +1037,16 @@ def generate_po_supplier_preprinted_pdf(po_sup, company: Optional[models.Company
     pdf.set_xy(ox + 126.0, oy + 44.0)
     pdf.cell(68.0, 5.0, _safe_text(po_sup.nama_supplier), border=0, align="L")
 
+    alamat_sup = (getattr(po_sup, "alamat_supplier", "") or "").strip() or services.cari_alamat_supplier(
+        po_sup.nama_supplier
+    )
     kontak = (getattr(po_sup, "kontak_supplier", "") or "").strip()
-    if kontak:
-        pdf.set_font("Helvetica", "", 8.5)
-        pdf.set_xy(ox + 111.0, oy + 50.5)
-        pdf.multi_cell(83.0, 4.2, _safe_text(kontak), border=0, align="L")
+    detail_parts = [p for p in (alamat_sup, kontak) if p]
+    if detail_parts:
+        detail_txt = "\n".join(detail_parts)
+        pdf.set_font("Helvetica", "", 8.0)
+        pdf.set_xy(ox + 111.0, oy + 49.5)
+        pdf.multi_cell(83.0, 3.8, _safe_text(detail_txt), border=0, align="L")
 
     ref_po = (getattr(po_sup, "referensi_po_customer", "") or "").strip()
     if ref_po:
@@ -1087,6 +1121,8 @@ def generate_surat_jalan_preprinted_pdf(
     qty_kirim: int = 0,
     no_pol: str = "",
     company: Optional[models.CompanyProfile] = None,
+    tujuan_nama: str = "",
+    tujuan_alamat: str = "",
 ) -> bytes:
     """Cetak overlay teks saja untuk Form Jadi SURAT JALAN PT MANNA (211x161mm, pas di tengah A4)."""
     profile = _resolve_company(company)
@@ -1105,14 +1141,24 @@ def generate_surat_jalan_preprinted_pdf(
     pdf.set_xy(ox + 190.5, oy + 2.6)
     pdf.cell(10.0, 4.5, today.strftime("%y"), border=0, align="L")
 
-    # Customer : (kotak x=126..203, 3 baris titik-titik di y=23.5, 30.0, 36.2)
+    nama_tujuan_final = (tujuan_nama or "").strip() or jo.nama_klien
+    alamat_tujuan_final = (tujuan_alamat or "").strip()
+    if not alamat_tujuan_final:
+        if (tujuan_nama or "").strip():
+            alamat_tujuan_final = (
+                services.cari_alamat_supplier(nama_tujuan_final)
+                or services.cari_alamat_klien(nama_tujuan_final)
+            )
+        else:
+            alamat_tujuan_final = services.cari_alamat_klien(jo.nama_klien)
+
+    # Customer / Tujuan : (kotak x=126..203, 3 baris titik-titik di y=23.5, 30.0, 36.2)
     pdf.set_font("Helvetica", "B", 9.5)
     pdf.set_xy(ox + 130.0, oy + 22.8)
-    pdf.cell(70.0, 4.8, _safe_text(jo.nama_klien), border=0, align="L")
+    pdf.cell(70.0, 4.8, _safe_text(nama_tujuan_final), border=0, align="L")
 
-    alamat_klien = services.cari_alamat_klien(jo.nama_klien)
     pdf.set_font("Helvetica", "", 8.5)
-    addr_lines = _wrap_text_lines(pdf, alamat_klien, 70.0, 4.5) if alamat_klien else []
+    addr_lines = _wrap_text_lines(pdf, alamat_tujuan_final, 70.0, 4.5) if alamat_tujuan_final else []
     if addr_lines:
         pdf.set_xy(ox + 130.0, oy + 29.5)
         pdf.cell(70.0, 4.5, _safe_text(addr_lines[0]), border=0, align="L")
@@ -1167,6 +1213,52 @@ def generate_surat_jalan_preprinted_pdf(
         pdf.cell(161.0, 4.5, _safe_text(note_txt), border=0, align="L")
 
     return bytes(pdf.output())
+
+
+def generate_surat_jalan_po_supplier_pdf(
+    po_sup,
+    no_pol: str = "",
+    preprinted: bool = True,
+    company: Optional[models.CompanyProfile] = None,
+) -> bytes:
+    """Cetak Surat Jalan yang ditujukan ke Supplier berdasarkan data PO Supplier & Master Supplier."""
+    from types import SimpleNamespace
+
+    alamat_sup = (getattr(po_sup, "alamat_supplier", "") or "").strip() or services.cari_alamat_supplier(
+        po_sup.nama_supplier
+    )
+    adapter = SimpleNamespace(
+        no_po=po_sup.no_po_supplier,
+        nama_klien=po_sup.nama_supplier,
+        tanggal_po=po_sup.tanggal_po,
+        deadline=po_sup.jatuh_tempo,
+        deskripsi_jasa=po_sup.deskripsi_barang,
+        spesifikasi_produk=getattr(po_sup, "spesifikasi_produk", ""),
+        items_json=getattr(po_sup, "items_json", "[]"),
+        qty_order=po_sup.qty,
+        open_qty=0,
+        harga_satuan=po_sup.harga_satuan,
+        total_nilai_po=po_sup.total_nilai,
+        dp_masuk=po_sup.dibayar,
+        status_bayar=po_sup.status_bayar,
+    )
+    if preprinted:
+        return generate_surat_jalan_preprinted_pdf(
+            adapter,
+            qty_kirim=int(po_sup.qty),
+            no_pol=no_pol,
+            company=company,
+            tujuan_nama=po_sup.nama_supplier,
+            tujuan_alamat=alamat_sup,
+        )
+    return generate_dokumen_pdf(
+        adapter,
+        "SURAT JALAN",
+        qty_kirim=int(po_sup.qty),
+        company=company,
+        tujuan_nama=po_sup.nama_supplier,
+        tujuan_alamat=alamat_sup,
+    )
 
 
 def generate_invoice_preprinted_pdf(
