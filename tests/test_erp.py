@@ -244,6 +244,23 @@ def test_customer_crud_and_rbac(erp_env):
     dup, _ = services.buat_customer(staf1, {"kode_klien": "CL-001", "nama_perusahaan": "PT Lain"})
     assert dup is None
 
+    # PPIC cannot edit customer; Owner and Staf 1/2 can edit customer
+    assert services.edit_customer(ppic, c.id, {"kode_klien": "CL-001", "nama_perusahaan": "Hack"})[0] is None
+    edited, emsg = services.edit_customer(
+        owner,
+        c.id,
+        {
+            "kode_klien": "CL-001",
+            "nama_perusahaan": "PT Maju Presisi Utama",
+            "npwp": "01.234.567.8-901.000",
+            "telepon": "021-88889999",
+            "alamat": "Jl. Industri Baru No. 88, Bekasi",
+        },
+    )
+    assert edited is not None, emsg
+    assert edited.nama_perusahaan == "PT Maju Presisi Utama"
+    assert services.cari_alamat_klien("PT Maju Presisi Utama") == "Jl. Industri Baru No. 88, Bekasi"
+
     # Only owner can delete
     ok, _ = services.hapus_customer(staf1, c.id)
     assert not ok

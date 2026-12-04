@@ -377,6 +377,34 @@ def buat_customer(user: dict, data: dict) -> tuple[Optional[Customer], str]:
             return None, f"Kode Klien '{kode}' sudah terdaftar."
 
 
+def edit_customer(user: dict, customer_id: int, data: dict) -> tuple[Optional[Customer], str]:
+    if not _has_role(user, ("owner", "sales", "pajak")):
+        return None, "Akses ditolak: Anda tidak memiliki hak mengubah Master Klien."
+
+    kode = str(data.get("kode_klien", "")).strip()
+    nama = str(data.get("nama_perusahaan", "")).strip()
+    if not kode or not nama:
+        return None, "Kode Klien dan Nama Perusahaan wajib diisi."
+
+    with Session(models.engine) as session:
+        cust = session.get(Customer, customer_id)
+        if not cust:
+            return None, "Data klien tidak ditemukan."
+        if kode != cust.kode_klien:
+            if session.exec(select(Customer).where(Customer.kode_klien == kode)).first():
+                return None, f"Kode Klien '{kode}' sudah terdaftar."
+
+        cust.kode_klien = kode
+        cust.nama_perusahaan = nama
+        cust.npwp = str(data.get("npwp", "")).strip()
+        cust.alamat = str(data.get("alamat", "")).strip()
+        cust.telepon = str(data.get("telepon", "")).strip()
+        catat_log(session, user, f"Memperbarui Master Klien {cust.kode_klien} - {cust.nama_perusahaan}")
+        session.commit()
+        session.refresh(cust)
+        return cust, f"Data klien '{cust.nama_perusahaan}' berhasil diperbarui."
+
+
 def hapus_customer(user: dict, customer_id: int) -> tuple[bool, str]:
     if not _has_role(user, ("owner",)):
         return False, "Hanya Owner yang dapat menghapus Master Klien."

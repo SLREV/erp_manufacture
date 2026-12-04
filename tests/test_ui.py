@@ -133,10 +133,14 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             # 4) Visit every module in drawer as owner
             user.find("Master Klien").click()
             await user.should_see("Master Business Partner (Data Klien)")
+            await user.should_see("Edit / Kelola Data Klien")
+            await user.should_see("Edit")
 
             user.find("Master Supplier").click()
             await user.should_see("Master Supplier (Data Alamat & Kontak Supplier)")
+            await user.should_see("Edit / Kelola Data Supplier")
             await user.should_see("CV Baja UI")
+            await user.should_see("Edit")
 
             user.find("Penawaran & Pajak").click()
             await user.should_see("Modul Administrasi Pajak & Penawaran")

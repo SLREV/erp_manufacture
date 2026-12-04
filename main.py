@@ -547,29 +547,71 @@ def tampil_modul_klien(user: dict, refresh_fn):
     tbl_c = ui.table(columns=columns, rows=rows, row_key="id", pagination=10).classes("w-full")
     search_c.bind_value_to(tbl_c, "filter")
 
-    if user.get("role") == "owner" and customers:
-        ui.label("Hapus Data Klien (Khusus Owner)").classes("font-bold mt-4 mb-2 text-sm text-gray-600")
+    if customers:
+        ui.label("Edit / Kelola Data Klien").classes("font-bold mt-4 mb-2 text-sm text-gray-700")
         for c in customers:
-            with ui.row().classes("items-center gap-2 mb-1"):
-                ui.label(f"{c.kode_klien} - {c.nama_perusahaan}").classes("text-sm")
+            with ui.row().classes("w-full items-center justify-between bg-white border rounded px-3 py-2 mb-1 flex-wrap gap-2"):
+                with ui.column().classes("gap-0 min-w-0 flex-1"):
+                    ui.label(f"{c.kode_klien} — {c.nama_perusahaan}").classes("text-sm font-semibold")
+                    sub_info = " | ".join(p for p in (c.telepon, c.npwp, c.alamat) if p)
+                    if sub_info:
+                        ui.label(sub_info).classes("text-xs text-slate-500 break-words")
+                with ui.row().classes("gap-2 shrink-0"):
 
-                def confirm_del_klien(cust_item=c):
-                    with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
-                        ui.label(f"Hapus klien '{cust_item.nama_perusahaan}'?").classes("font-bold")
-                        with ui.row().classes("w-full justify-end gap-2 mt-4"):
-                            ui.button("Batal", on_click=dlg.close).props("flat")
+                    def open_edit_klien(cust_item=c):
+                        with ui.dialog() as edlg, ui.card().classes("p-5 w-[560px] max-w-[95vw]"):
+                            ui.label(f"Edit Klien — {cust_item.kode_klien}").classes("font-bold text-base mb-2")
+                            with ui.row().classes("w-full gap-2 flex-wrap"):
+                                e_kode = ui.input("Kode Klien", value=cust_item.kode_klien).classes("w-40").props("outlined dense")
+                                e_nama = ui.input("Nama Perusahaan", value=cust_item.nama_perusahaan).classes("flex-1 min-w-[200px]").props("outlined dense")
+                            with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                e_npwp = ui.input("NPWP", value=cust_item.npwp).classes("w-52").props("outlined dense")
+                                e_telp = ui.input("Telepon", value=cust_item.telepon).classes("w-48").props("outlined dense")
+                            e_alamat = ui.textarea("Alamat Lengkap", value=cust_item.alamat).classes("w-full mt-2").props("outlined dense rows=2")
 
-                            def do_del():
-                                ok, msg = services.hapus_customer(user, cust_item.id)
-                                ui.notify(msg, type="positive" if ok else "negative")
-                                dlg.close()
-                                if ok:
+                            def do_save_klien():
+                                upd, msg = services.edit_customer(
+                                    user,
+                                    cust_item.id,
+                                    {
+                                        "kode_klien": e_kode.value or "",
+                                        "nama_perusahaan": e_nama.value or "",
+                                        "npwp": e_npwp.value or "",
+                                        "telepon": e_telp.value or "",
+                                        "alamat": e_alamat.value or "",
+                                    },
+                                )
+                                ui.notify(msg, type="positive" if upd else "negative")
+                                if upd:
+                                    edlg.close()
                                     refresh_fn("master_klien")
 
-                            ui.button("Hapus", color="red", on_click=do_del)
-                    dlg.open()
+                            with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                ui.button("Batal", on_click=edlg.close).props("flat")
+                                ui.button("Simpan", icon="save", on_click=do_save_klien).props("color=primary")
+                        edlg.open()
 
-                ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_klien).props("size=xs flat")
+                    ui.button("Edit", icon="edit", on_click=open_edit_klien).props("size=xs outline color=primary")
+
+                    if user.get("role") == "owner":
+
+                        def confirm_del_klien(cust_item=c):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                                ui.label(f"Hapus klien '{cust_item.nama_perusahaan}'?").classes("font-bold")
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+
+                                    def do_del():
+                                        ok, msg = services.hapus_customer(user, cust_item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        dlg.close()
+                                        if ok:
+                                            refresh_fn("master_klien")
+
+                                    ui.button("Hapus", color="red", on_click=do_del)
+                            dlg.open()
+
+                        ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_klien).props("size=xs flat")
 
 
 # --- 2B. MASTER SUPPLIER ---
