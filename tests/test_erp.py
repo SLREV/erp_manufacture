@@ -1582,4 +1582,130 @@ def test_preprinted_form_jadi_excel_exports(erp_env):
     assert any(v.startswith("=ROUND(") for v in inv_vals)
 
 
+def test_form_order_material_rbac_pdf_and_po_piutang_integration(erp_env):
+    import main as erp_main
+
+    owner = services.login_user("owner", "123")
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+    ppic = services.login_user("ppic", "123")
+
+    # 1) Staf 2 (pajak) blocked from creating Form Order Material
+    denied_s2, _ = services.buat_order_material(
+        staf2,
+        {
+            "no_order": "OM-BLOCKED-01",
+            "items": [{"dimensi": "50x50x300mm", "spek_material": "S45C", "qty": 2, "satuan": "btg"}],
+        },
+    )
+    assert denied_s2 is None
+
+    # 2) Engineering & PPIC creates a multi-item Form Order Material (watermark URGENT hidden)
+    mo, msg = services.buat_order_material(
+        ppic,
+        {
+            "no_order": "OM-MANNA/001/12/2026",
+            "tanggal": "2026-12-03",
+            "referensi_po_customer": "PO-CUST-99",
+            "keterangan": "Material pembuatan jig machining",
+            "show_urgent": False,
+            "nama_pemohon": "Anjar.S",
+            "jabatan_pemohon": "Engineering & PPIC",
+            "items": [
+                {"dimensi": "Dia. 50 x 400 mm", "spek_material": "SUS304", "qty": 4, "satuan": "btg"},
+                {"dimensi": "20 x 500 x 1000 mm", "spek_material": "S45C", "qty": 2, "satuan": "lbr"},
+            ],
+        },
+    )
+    assert mo is not None, msg
+    assert mo.status == "Diminta"
+    assert mo.show_urgent is False
+    assert mo.total_qty == 6
+    assert mo.nama_pemohon == "Anjar.S"
+
+    # Preview HTML & PDF A4 without URGENT watermark
+    html_normal = erp_main._build_material_order_preview_html(erp_main._mo_to_payload(mo))
+    assert "FORM ORDER MATERIAL" in html_normal
+    assert "DIMENSI" in html_normal
+    assert "SPEK MAT." in html_normal
+    assert "SUS304" in html_normal
+    assert "Anjar.S" in html_normal
+    assert "Engineering &amp; PPIC" in html_normal
+    assert "URGENT" not in html_normal
+
+    pdf_normal = pdf_gen.generate_order_material_pdf(mo)
+    assert pdf_normal.startswith(b"%PDF-") and len(pdf_normal) > 10_000
+
+    # 3) Staf 1 edits Form Order Material (adjusts qty & unhides URGENT watermark)
+    mo_edited, msg_e = services.edit_order_material(
+        staf1,
+        mo.id,
+        {
+            "no_order": "OM-MANNA/001/12/2026",
+            "tanggal": "2026-12-03",
+            "referensi_po_customer": "PO-CUST-99",
+            "keterangan": "Material pembuatan jig machining (revisi staf 1)",
+            "show_urgent": True,
+            "nama_pemohon": "Anjar.S",
+            "jabatan_pemohon": "Engineering & PPIC",
+            "items": [
+                {"dimensi": "Dia. 50 x 400 mm", "spek_material": "SUS304", "qty": 5, "satuan": "btg"},
+                {"dimensi": "20 x 500 x 1000 mm", "spek_material": "S45C", "qty": 3, "satuan": "lbr"},
+            ],
+        },
+    )
+    assert mo_edited is not None, msg_e
+    assert mo_edited.show_urgent is True
+    assert mo_edited.total_qty == 8
+
+    # Preview HTML & PDF A4 WITH URGENT watermark
+    html_urgent = erp_main._build_material_order_preview_html(erp_main._mo_to_payload(mo_edited))
+    assert "URGENT" in html_urgent
+    pdf_urgent = pdf_gen.generate_order_material_pdf(mo_edited)
+    assert pdf_urgent.startswith(b"%PDF-") and len(pdf_urgent) > 10_000
+
+    # 4) Staf 1 converts Form Order Material -> PO Supplier -> automatically updates Order Material & Rekap Piutang
+    po_items = services.order_material_ke_po_items(mo_edited)
+    assert len(po_items) == 2
+    po_items[0]["harga_satuan"] = 500_000
+    po_items[1]["harga_satuan"] = 1_200_000
+
+    po_sup, msg_po = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-FROM-OM-01",
+            "no_order_material_asal": mo_edited.no_order,
+            "nama_supplier": "PT Baja Sejahtera",
+            "jatuh_tempo": str(date.today() + timedelta(days=14)),
+            "ppn_persen": 11.0,
+            "dibayar": 1_000_000,
+            "items": po_items,
+        },
+    )
+    assert po_sup is not None, msg_po
+    assert po_sup.no_order_material_asal == "OM-MANNA/001/12/2026"
+    assert po_sup.referensi_po_customer == "PO-CUST-99"
+    # Subtotal = 5*500k + 3*1.2M = 6.1M; +11% PPN = 6.771M
+    assert po_sup.total_nilai == 6_771_000.0
+
+    # MaterialOrder status automatically transitioned to 'Diproses PO' with PO link
+    refreshed_list = services.daftar_order_material()
+    assert refreshed_list[0].status == "Diproses PO"
+    assert refreshed_list[0].no_po_supplier_terkait == "PO-SUP-FROM-OM-01"
+
+    # Rekap Piutang Supplier automatically includes the linked PO with no_order_material_asal
+    rekap = services.rekap_piutang_supplier()
+    matched = [d for d in rekap["details"] if d["no_po_supplier"] == "PO-SUP-FROM-OM-01"]
+    assert len(matched) == 1
+    assert matched[0]["no_order_material_asal"] == "OM-MANNA/001/12/2026"
+    assert matched[0]["sisa"] == 5_771_000.0
+
+    # PPIC cannot delete a Diproses PO order; Owner/Staf 1 can
+    ok_ppic_del, _ = services.hapus_order_material(ppic, mo_edited.id)
+    assert not ok_ppic_del
+    ok_owner_del, _ = services.hapus_order_material(owner, mo_edited.id)
+    assert ok_owner_del
+
+
+
 

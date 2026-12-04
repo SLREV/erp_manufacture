@@ -40,6 +40,9 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
   - **SAP Copy-To**: Salin data otomatis dari Penawaran `Open` ke PO baru (status penawaran otomatis berubah menjadi `Converted to PO`).
   - Upload **Gambar Kerja / Blueprint** (JPG/PNG, maks. 10 MB) dengan validasi ekstensi, magic bytes, sanitasi nama file, dan akses terproteksi login (`/uploads/{filename}`).
   - PO yang diinput otomatis masuk ke **Schedule PPIC**, menu **Surat Jalan & Invoice (Staf 1)**, dan **Rekap Piutang Customer**.
+- **Form Order Material (`MaterialOrder` — Engineering & PPIC ↔ Staf 1 & Owner)**:
+  - **Staf Engineering & PPIC** membuat permintaan material multi-item dengan kolom **`NO`**, **`DIMENSI`**, **`SPEK MAT.`**, dan **`QTY`** (ukuran **A4 Portrait berlogo PT MANNA**), dilengkapi toggle **Hide / Unhide Watermark `URGENT`** serta blok **Tanggal, Tanda Tangan, dan Nama (Engineering & PPIC)** di bagian bawah.
+  - **Staf 1 & Owner** dapat **mengedit** Form Order Material, meninjau **Preview A4 / Export PDF A4**, serta langsung mengonversinya (**`Proses ke PO Supplier`** atau **Salin dari Form Order Material** di modul PO Supplier) sehingga otomatis masuk ke **PO Supplier** & **Rekap Piutang Supplier** (dan mengubah status Order Material menjadi `Diproses PO`).
 - **PO Supplier (`PurchaseOrderSupplier` — Staf 1 & Owner)**:
   - Pembuatan Purchase Order (PO) multi-item dengan **kolom Spesifikasi Produk** kepada supplier (dengan PPN opsional & tautan Ref. PO Customer), plus tombol **Edit PO** & **Hapus PO** langsung untuk Staf 1 & Owner.
   - Cetak **PDF PO Supplier** multi-item resmi dengan Kop Surat & Logo PT MANNA, pencatatan pembayaran ke supplier (`Belum Bayar` → `DP / Sebagian` → `Lunas`), serta update status penerimaan barang (`Dipesan` / `Diterima Sebagian` / `Diterima`).

@@ -91,6 +91,19 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             ],
         },
     )
+    ppic_seed = services.login_user("ppic", "123")
+    services.buat_order_material(
+        ppic_seed,
+        {
+            "no_order": "OM-UI-001",
+            "referensi_po_customer": "PO-UI-1",
+            "show_urgent": True,
+            "nama_pemohon": "Anjar.S",
+            "items": [
+                {"dimensi": "Dia. 40 x 500 mm", "spek_material": "S45C", "qty": 3, "satuan": "btg"},
+            ],
+        },
+    )
 
     async def _run():
         async with user_simulation(main_file="main.py") as user:
@@ -165,8 +178,15 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             tables = list(user.find(ui.table).elements)
             assert any(any(r.get("no_po") == "PO-UI-1" for r in tbl.rows) for tbl in tables)
 
+            user.find("Form Order Material").click()
+            await user.should_see("Modul Form Order Material (Engineering & PPIC ↔ Staf 1)")
+            await user.should_see("Tampilkan Watermark URGENT (Hide / Unhide)")
+            await user.should_see("OM-UI-001")
+            await user.should_see("Proses ke PO Supplier")
+
             user.find("PO Supplier").click()
             await user.should_see("Modul Purchase Order (PO) ke Supplier (Staf 1)")
+            await user.should_see("Salin dari Form Order Material (PPIC):")
             await user.should_see("+ Tambah Item")
             await user.should_see("Form Jadi (Excel)")
             await user.should_see("SJ Form (Excel)")
@@ -192,12 +212,13 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_see("Profil Perusahaan & Logo Kop Surat PDF")
             await user.should_see("Edit Nama")
 
-            # 5) Login as 'staf 1' (sales) -> PO Supplier, Rekap Piutang, Surat Jalan & Invoice, Kas Harian
+            # 5) Login as 'staf 1' (sales) -> Form Order Material, PO Supplier, Rekap Piutang, Surat Jalan & Invoice, Kas Harian
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
             set_login_fields("staf 1", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf 1 - Admin Penjualan")
+            await user.should_see("Form Order Material")
             await user.should_see("PO Supplier")
             await user.should_see("Rekap Piutang")
             await user.should_see("Surat Jalan & Invoice")
@@ -205,6 +226,9 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_not_see("Input PO Masuk")
             await user.should_not_see("Penawaran & Pajak")
             await user.should_not_see("Akuntansi Global")
+            user.find("Form Order Material").click()
+            await user.should_see("OM-UI-001")
+            await user.should_see("Proses ke PO Supplier")
             user.find("Kas Harian").click()
             await user.should_see("Manajemen Akuntansi — Kas Harian (Staf 1)")
 
@@ -217,6 +241,7 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_see("Penawaran & Pajak")
             await user.should_see("Input PO Masuk")
             await user.should_see("Akuntansi Global")
+            await user.should_not_see("Form Order Material")
             await user.should_not_see("PO Supplier")
             await user.should_not_see("Rekap Piutang")
             await user.should_not_see("Surat Jalan & Invoice")
@@ -226,13 +251,14 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             user.find("Akuntansi Global").click()
             await user.should_see("Manajemen Akuntansi Global (Admin / Staf 2)")
 
-            # 7) Logout & login as PPIC -> verify selling prices & accounting modules are NOT exposed
+            # 7) Logout & login as PPIC -> Form Order Material & Schedule PPIC, NO pricing / NO PO Supplier
             user.find("Logout").click()
             await user.should_see("MASUK SISTEM")
 
             set_login_fields("ppic", "123")
             user.find("MASUK SISTEM").click()
             await user.should_see("Selamat Datang, Staf Engineering & PPIC")
+            await user.should_see("Form Order Material")
             await user.should_not_see("Total Nilai PO")
             await user.should_not_see("Laba Kotor")
             await user.should_not_see("Input PO Masuk")
@@ -240,6 +266,12 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             await user.should_not_see("Surat Jalan & Invoice")
             await user.should_not_see("Kas Harian")
             await user.should_not_see("Akuntansi Global")
+
+            user.find("Form Order Material").click()
+            await user.should_see("Modul Form Order Material (Engineering & PPIC ↔ Staf 1)")
+            await user.should_see("OM-UI-001")
+            await user.should_see("Preview A4")
+            await user.should_not_see("Proses ke PO Supplier")
 
             user.find("Schedule PPIC & Gambar").click()
             await user.should_see("Jadwal Produksi & Engineering (PPIC)")
