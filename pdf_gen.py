@@ -401,7 +401,9 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
                 {
                     "item_number": "",
                     "no_cs": "",
+                    "drawing_no": "",
                     "part_name": str(sq.get("deskripsi_jasa", "")).strip(),
+                    "material": "",
                     "type_of_work": "",
                     "qty": 1,
                     "satuan": "UNIT",
@@ -413,6 +415,7 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
         items = services.get_quotation_items(sq)
 
     no_penawaran = str(_sq_attr(sq, "no_penawaran", "")).strip()
+    no_pr = str(_sq_attr(sq, "no_pr", "") or "").strip()
     tanggal_val = _sq_attr(sq, "tanggal", date.today())
     kota = str(_sq_attr(sq, "kota", "Bekasi") or "Bekasi").strip()
     nama_klien = str(_sq_attr(sq, "nama_klien", "")).strip()
@@ -441,6 +444,8 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
     tampilkan_ttd = bool(_sq_attr(sq, "tampilkan_ttd", True))
     show_item_number = bool(_sq_attr(sq, "show_item_number", True))
     show_no_cs = bool(_sq_attr(sq, "show_no_cs", True))
+    show_drawing_no = bool(_sq_attr(sq, "show_drawing_no", True))
+    show_material = bool(_sq_attr(sq, "show_material", True))
     show_type_of_work = bool(_sq_attr(sq, "show_type_of_work", True))
 
     header_img = models.resolve_asset_path(models.DEFAULT_QUOTATION_HEADER_ASSET)
@@ -496,29 +501,39 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
 
     # Lebar kolom tabel (total selalu = 180.0 mm pada A4 margin 15 mm; kolom opsional yang di-hide meluaskan Part Name)
     col_x0 = 15.0
-    w_no = 7.0
-    w_item = 25.5 if show_item_number else 0.0
-    w_cs = 19.5 if show_no_cs else 0.0
-    w_work = 20.5 if show_type_of_work else 0.0
-    w_part = 49.0 + (0.0 if show_item_number else 25.5) + (0.0 if show_no_cs else 19.5) + (0.0 if show_type_of_work else 20.5)
-    w_qty_num = 7.5
-    w_qty_unit = 11.0
-    w_price = 19.0
-    w_amount = 21.0
+    opt_count = sum(int(flag) for flag in (show_item_number, show_no_cs, show_drawing_no, show_material, show_type_of_work))
+    compact = opt_count >= 4
+
+    w_no = 6.5 if compact else 7.0
+    w_item = (19.5 if compact else 24.0) if show_item_number else 0.0
+    w_cs = (15.0 if compact else 18.5) if show_no_cs else 0.0
+    w_dwg = (17.5 if compact else 20.5) if show_drawing_no else 0.0
+    w_mat = (15.5 if compact else 18.5) if show_material else 0.0
+    w_work = (18.5 if compact else 20.0) if show_type_of_work else 0.0
+    w_qty_num = 6.5 if compact else 7.5
+    w_qty_unit = 9.5 if compact else 11.0
+    w_price = 17.5 if compact else 19.0
+    w_amount = 19.5 if compact else 21.0
+    w_part = 180.0 - (w_no + w_item + w_cs + w_dwg + w_mat + w_work + w_qty_num + w_qty_unit + w_price + w_amount)
+    hdr_font_size = 7.4 if compact else 8.5
 
     def _draw_table_header(y_pos: float) -> float:
         hdr_h = 6.8
         pdf.set_draw_color(0, 0, 0)
         pdf.set_line_width(0.32)
         pdf.set_text_color(0, 0, 0)
-        pdf.set_font("Times", "B", 8.5)
+        pdf.set_font("Times", "B", hdr_font_size)
 
         headers = [(w_no, "NO.")]
         if show_item_number:
             headers.append((w_item, "Item Number"))
         if show_no_cs:
             headers.append((w_cs, "NO CS"))
+        if show_drawing_no:
+            headers.append((w_dwg, "Drawing No"))
         headers.append((w_part, "Part Name"))
+        if show_material:
+            headers.append((w_mat, "Material"))
         if show_type_of_work:
             headers.append((w_work, "Type of Work"))
         headers.extend(
@@ -544,7 +559,7 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
     pdf.set_xy(15.0, 56.5)
     pdf.cell(100.0, 5.5, _safe_text(f"{kota}, {_fmt_date_id_long(tanggal_val)}"), border=0, align="L")
 
-    # --- Blok 2 Kolom: Judul + No. Penawaran (Kiri) & Data Klien (Kanan) ---
+    # --- Blok 2 Kolom: Judul + No. Penawaran + No. PR (Kiri) & Data Klien (Kanan) ---
     meta_y = 68.5
     pdf.set_font("Times", "B", 10.5)
     pdf.set_xy(15.0, meta_y)
@@ -553,7 +568,12 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
     pdf.set_font("Times", "", 10.0)
     pdf.set_xy(15.0, meta_y + 12.5)
     pdf.cell(95.0, 5.5, _safe_text(f"NO: {no_penawaran}"), border=0, align="L")
-    left_end_y = meta_y + 19.0
+    if no_pr:
+        pdf.set_xy(15.0, meta_y + 18.0)
+        pdf.cell(95.0, 5.5, _safe_text(f"NO PR: {no_pr}"), border=0, align="L")
+        left_end_y = meta_y + 24.5
+    else:
+        left_end_y = meta_y + 19.0
 
     # Kolom Kanan: Nama PT Klien, Alamat, Kepada, Departemen
     rx = 127.0
@@ -616,14 +636,26 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
         amt_val = round(float(it.get("subtotal", qty_val * price_val)), 2)
         grand_total += amt_val
 
-        pdf.set_font("Times", "B", 7.3)
+        row_font_size = 6.9 if compact else 7.3
+        pdf.set_font("Times", "B", row_font_size)
         item_lines = _wrap_text_lines(pdf, str(it.get("item_number", "")), w_item - 1.2) if show_item_number else []
         cs_lines = _wrap_text_lines(pdf, str(it.get("no_cs", "")), w_cs - 1.2) if show_no_cs else []
+        dwg_lines = _wrap_text_lines(pdf, str(it.get("drawing_no", "")), w_dwg - 1.2) if show_drawing_no else []
         part_lines = _wrap_text_lines(pdf, str(it.get("part_name", "")), w_part - 2.0)
+        mat_lines = _wrap_text_lines(pdf, str(it.get("material", "")), w_mat - 1.2) if show_material else []
         work_lines = _wrap_text_lines(pdf, str(it.get("type_of_work", "")), w_work - 1.2) if show_type_of_work else []
         unit_lines = _wrap_text_lines(pdf, str(it.get("satuan", "UNIT")), w_qty_unit - 0.8)
 
-        max_lines = max(len(item_lines), len(cs_lines), len(part_lines), len(work_lines), len(unit_lines), 1)
+        max_lines = max(
+            len(item_lines),
+            len(cs_lines),
+            len(dwg_lines),
+            len(part_lines),
+            len(mat_lines),
+            len(work_lines),
+            len(unit_lines),
+            1,
+        )
         row_h = max(6.8, max_lines * line_h + 2.4)
 
         if y + row_h > max_body_y:
@@ -633,22 +665,26 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
 
         pdf.set_draw_color(0, 0, 0)
         pdf.set_line_width(0.32)
-        pdf.set_font("Times", "B", 7.3)
+        pdf.set_font("Times", "B", row_font_size)
 
         cell_specs = [(w_no, [str(idx)], "C", 0.0)]
         if show_item_number:
-            cell_specs.append((w_item, item_lines, "C", 1.0))
+            cell_specs.append((w_item, item_lines, "C", 0.9))
         if show_no_cs:
-            cell_specs.append((w_cs, cs_lines, "C", 1.0))
-        cell_specs.append((w_part, part_lines, "L", 1.3))
+            cell_specs.append((w_cs, cs_lines, "C", 0.9))
+        if show_drawing_no:
+            cell_specs.append((w_dwg, dwg_lines, "C", 0.9))
+        cell_specs.append((w_part, part_lines, "L", 1.2))
+        if show_material:
+            cell_specs.append((w_mat, mat_lines, "C", 0.9))
         if show_type_of_work:
-            cell_specs.append((w_work, work_lines, "C", 1.0))
+            cell_specs.append((w_work, work_lines, "C", 0.9))
         cell_specs.extend(
             [
-                (w_qty_num, [f"{qty_val:,}"], "C", 0.5),
-                (w_qty_unit, unit_lines, "C", 0.5),
-                (w_price, [f"{price_val:,.0f}"], "R", 1.4),
-                (w_amount, [f"{amt_val:,.0f}"], "R", 1.4),
+                (w_qty_num, [f"{qty_val:,}"], "C", 0.4),
+                (w_qty_unit, unit_lines, "C", 0.4),
+                (w_price, [f"{price_val:,.0f}"], "R", 1.2),
+                (w_amount, [f"{amt_val:,.0f}"], "R", 1.2),
             ]
         )
         cx = col_x0
@@ -680,13 +716,17 @@ def generate_penawaran_pdf(sq, company: Optional[models.CompanyProfile] = None) 
 
     pdf.set_draw_color(0, 0, 0)
     pdf.set_line_width(0.32)
-    pdf.set_font("Times", "B", 8.5)
+    pdf.set_font("Times", "B", hdr_font_size)
     tot_cols = [(w_no, "")]
     if show_item_number:
         tot_cols.append((w_item, ""))
     if show_no_cs:
         tot_cols.append((w_cs, ""))
+    if show_drawing_no:
+        tot_cols.append((w_dwg, ""))
     tot_cols.append((w_part, ""))
+    if show_material:
+        tot_cols.append((w_mat, ""))
     if show_type_of_work:
         tot_cols.append((w_work, ""))
     tot_cols.extend(

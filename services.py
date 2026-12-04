@@ -528,6 +528,8 @@ def normalize_quotation_items(
                 return [], f"Part Name baris ke-{idx} wajib diisi."
             item_number = str(item.get("item_number", "")).strip()
             no_cs = str(item.get("no_cs", "")).strip()
+            drawing_no = str(item.get("drawing_no", "")).strip()
+            material = str(item.get("material", "")).strip()
             type_of_work = str(item.get("type_of_work", "")).strip()
             satuan = str(item.get("satuan", "UNIT")).strip() or "UNIT"
             try:
@@ -543,7 +545,9 @@ def normalize_quotation_items(
                 {
                     "item_number": item_number,
                     "no_cs": no_cs,
+                    "drawing_no": drawing_no,
                     "part_name": part_name,
+                    "material": material,
                     "type_of_work": type_of_work,
                     "qty": qty,
                     "satuan": satuan,
@@ -570,7 +574,9 @@ def normalize_quotation_items(
             {
                 "item_number": "",
                 "no_cs": "",
+                "drawing_no": "",
                 "part_name": desc,
+                "material": "",
                 "type_of_work": "",
                 "qty": qty,
                 "satuan": "UNIT",
@@ -584,6 +590,28 @@ def normalize_quotation_items(
 
 def get_quotation_items(sq) -> list[dict]:
     """Ambil daftar item Penawaran dari items_json (fallback otomatis untuk data lama)."""
+    if isinstance(sq, dict):
+        raw_items = sq.get("items")
+        if isinstance(raw_items, list):
+            result = []
+            for it in raw_items:
+                qty = max(1, int(it.get("qty", 1) or 1))
+                harga = float(it.get("harga_satuan", it.get("prices", 0.0)) or 0.0)
+                result.append(
+                    {
+                        "item_number": str(it.get("item_number", "")).strip(),
+                        "no_cs": str(it.get("no_cs", "")).strip(),
+                        "drawing_no": str(it.get("drawing_no", "")).strip(),
+                        "part_name": str(it.get("part_name") or it.get("nama_item") or "").strip(),
+                        "material": str(it.get("material", "")).strip(),
+                        "type_of_work": str(it.get("type_of_work", "")).strip(),
+                        "qty": qty,
+                        "satuan": str(it.get("satuan", "UNIT")).strip() or "UNIT",
+                        "harga_satuan": harga,
+                        "subtotal": round(float(it.get("subtotal", qty * harga)), 2),
+                    }
+                )
+            return result
     raw_json = getattr(sq, "items_json", "") or ""
     if raw_json and raw_json != "[]":
         try:
@@ -597,7 +625,9 @@ def get_quotation_items(sq) -> list[dict]:
                         {
                             "item_number": str(it.get("item_number", "")).strip(),
                             "no_cs": str(it.get("no_cs", "")).strip(),
+                            "drawing_no": str(it.get("drawing_no", "")).strip(),
                             "part_name": str(it.get("part_name") or it.get("nama_item") or "").strip(),
+                            "material": str(it.get("material", "")).strip(),
                             "type_of_work": str(it.get("type_of_work", "")).strip(),
                             "qty": qty,
                             "satuan": str(it.get("satuan", "UNIT")).strip() or "UNIT",
@@ -615,7 +645,9 @@ def get_quotation_items(sq) -> list[dict]:
         {
             "item_number": "",
             "no_cs": "",
+            "drawing_no": "",
             "part_name": str(getattr(sq, "deskripsi_jasa", "")).strip(),
+            "material": "",
             "type_of_work": "",
             "qty": qty,
             "satuan": "UNIT",
@@ -700,6 +732,7 @@ def _parse_sq_payload(data: dict) -> tuple[Optional[dict], str]:
 
     return {
         "no_penawaran": no_penawaran,
+        "no_pr": str(data.get("no_pr", "")).strip(),
         "tanggal": tanggal,
         "kota": str(data.get("kota", "Bekasi")).strip() or "Bekasi",
         "nama_klien": nama_klien,
@@ -723,6 +756,8 @@ def _parse_sq_payload(data: dict) -> tuple[Optional[dict], str]:
         "tampilkan_ttd": bool(data.get("tampilkan_ttd", True)),
         "show_item_number": bool(data.get("show_item_number", True)),
         "show_no_cs": bool(data.get("show_no_cs", True)),
+        "show_drawing_no": bool(data.get("show_drawing_no", True)),
+        "show_material": bool(data.get("show_material", True)),
         "show_type_of_work": bool(data.get("show_type_of_work", True)),
         "items": items,
         "subtotal": subtotal,
@@ -744,6 +779,7 @@ def buat_penawaran(user: dict, data: dict) -> tuple[Optional[SalesQuotation], st
 
         sq = SalesQuotation(
             no_penawaran=no_penawaran,
+            no_pr=parsed["no_pr"],
             tanggal=parsed["tanggal"],
             kota=parsed["kota"],
             nama_klien=parsed["nama_klien"],
@@ -765,6 +801,8 @@ def buat_penawaran(user: dict, data: dict) -> tuple[Optional[SalesQuotation], st
             tampilkan_ttd=parsed["tampilkan_ttd"],
             show_item_number=parsed["show_item_number"],
             show_no_cs=parsed["show_no_cs"],
+            show_drawing_no=parsed["show_drawing_no"],
+            show_material=parsed["show_material"],
             show_type_of_work=parsed["show_type_of_work"],
         )
         session.add(sq)
@@ -802,6 +840,7 @@ def update_penawaran(user: dict, sq_id: int, data: dict) -> tuple[Optional[Sales
                 return None, f"Nomor Penawaran '{no_baru}' sudah digunakan."
 
         sq.no_penawaran = no_baru
+        sq.no_pr = parsed["no_pr"]
         sq.tanggal = parsed["tanggal"]
         sq.kota = parsed["kota"]
         sq.nama_klien = parsed["nama_klien"]
@@ -823,6 +862,8 @@ def update_penawaran(user: dict, sq_id: int, data: dict) -> tuple[Optional[Sales
         sq.tampilkan_ttd = parsed["tampilkan_ttd"]
         sq.show_item_number = parsed["show_item_number"]
         sq.show_no_cs = parsed["show_no_cs"]
+        sq.show_drawing_no = parsed["show_drawing_no"]
+        sq.show_material = parsed["show_material"]
         sq.show_type_of_work = parsed["show_type_of_work"]
 
         catat_log(
@@ -3160,4 +3201,362 @@ def export_invoice_form_excel(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+_BULAN_ID_XLSX = (
+    "",
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+)
+
+
+def _fmt_date_id_long_excel(val) -> str:
+    if hasattr(val, "date") and callable(val.date):
+        d = val.date()
+    elif isinstance(val, date):
+        d = val
+    else:
+        try:
+            d = date.fromisoformat(str(val).strip())
+        except (TypeError, ValueError):
+            d = date.today()
+    return f"{d.day:02d} {_BULAN_ID_XLSX[d.month]} {d.year}"
+
+
+def export_penawaran_excel(sq) -> bytes:
+    """Export Surat Penawaran Harga format PT. MANNA ke Excel (.xlsx) agar mudah diedit manual.
+
+    Menghormati seluruh 5 toggle Hide/Unhide kolom opsional:
+    Item Number, NO CS, Drawing No, Material, dan Type of Work;
+    menyertakan NO PR di bawah NO Penawaran, Kop Surat, Stempel/TTD, serta formula aktif.
+    """
+    from openpyxl import Workbook
+    from openpyxl.drawing.image import Image as XLImage
+    from openpyxl.styles import Alignment, Border, Font, Side
+    from openpyxl.utils import get_column_letter
+
+    def _get(key: str, default=""):
+        if isinstance(sq, dict):
+            v = sq.get(key, default)
+            return default if v is None else v
+        v = getattr(sq, key, default)
+        return default if v is None else v
+
+    no_penawaran = str(_get("no_penawaran", "") or "-")
+    no_pr = str(_get("no_pr", "") or "").strip()
+    kota = str(_get("kota", "Bekasi") or "Bekasi")
+    tgl_str = _fmt_date_id_long_excel(_get("tanggal", date.today()))
+    nama_klien = str(_get("nama_klien", "") or "-")
+    alamat_klien = str(_get("alamat_klien", "") or "").strip()
+    if not alamat_klien and nama_klien and nama_klien != "-":
+        alamat_klien = cari_alamat_klien(nama_klien)
+    pic_klien = str(_get("pic_klien", "") or "").strip()
+    departemen_klien = str(_get("departemen_klien", "") or "").strip()
+    perkiraan = str(_get("perkiraan_penyerahan", "30 Hari setelah terima PO") or "30 Hari setelah terima PO")
+    masa_berlaku = str(_get("masa_berlaku", "1 Minggu dari penawaran") or "1 Minggu dari penawaran")
+    syarat_bayar = str(_get("syarat_pembayaran", "30 Hari") or "30 Hari")
+    catatan_pajak = str(_get("catatan_pajak", "Harga belum termasuk PPN 11%") or "").strip()
+    penandatangan = str(_get("nama_penandatangan", "Yohanes Susanto") or "Yohanes Susanto")
+    tampilkan_ttd = bool(_get("tampilkan_ttd", True))
+
+    show_item_number = bool(_get("show_item_number", True))
+    show_no_cs = bool(_get("show_no_cs", True))
+    show_drawing_no = bool(_get("show_drawing_no", True))
+    show_material = bool(_get("show_material", True))
+    show_type_of_work = bool(_get("show_type_of_work", True))
+
+    items = get_quotation_items(sq)
+
+    # Susun definisi kolom dinamis: (key, header_label, width)
+    cols_def: list[tuple[str, str, float]] = [("no", "NO.", 5.5)]
+    if show_item_number:
+        cols_def.append(("item_number", "Item Number", 15.0))
+    if show_no_cs:
+        cols_def.append(("no_cs", "NO CS", 12.5))
+    if show_drawing_no:
+        cols_def.append(("drawing_no", "Drawing No", 14.5))
+
+    # Lebar Part Name otomatis melebar saat kolom opsional disembunyikan
+    hidden_bonus = (
+        (0.0 if show_item_number else 10.0)
+        + (0.0 if show_no_cs else 8.0)
+        + (0.0 if show_drawing_no else 9.0)
+        + (0.0 if show_material else 8.0)
+        + (0.0 if show_type_of_work else 9.0)
+    )
+    cols_def.append(("part_name", "Part Name", min(52.0, 26.0 + hidden_bonus)))
+    if show_material:
+        cols_def.append(("material", "Material", 13.0))
+    if show_type_of_work:
+        cols_def.append(("type_of_work", "Type of Work", 14.5))
+    cols_def.extend(
+        [
+            ("qty", "QTY", 6.5),
+            ("satuan", "", 8.5),
+            ("harga_satuan", "Prices", 14.5),
+            ("amount", "Amount Price", 16.5),
+        ]
+    )
+
+    total_cols = len(cols_def)
+    col_idx = {key: idx + 1 for idx, (key, _, _) in enumerate(cols_def)}
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Penawaran Harga"
+
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins.left = 0.5
+    ws.page_margins.right = 0.5
+    ws.page_margins.top = 0.4
+    ws.page_margins.bottom = 0.4
+    ws.page_margins.header = 0.2
+    ws.page_margins.footer = 0.2
+    ws.views.sheetView[0].showGridLines = True
+    ws.print_options.gridLines = False
+
+    for idx, (_, _, width) in enumerate(cols_def, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    font_reg = Font(name="Times New Roman", size=11)
+    font_bold = Font(name="Times New Roman", size=11, bold=True)
+    font_tbl_hdr = Font(name="Times New Roman", size=10, bold=True)
+    font_tbl_row = Font(name="Times New Roman", size=9.5, bold=True)
+    font_kop = Font(name="Times New Roman", size=14, bold=True, color="B91C1C")
+    font_footer = Font(name="Times New Roman", size=9, bold=True, color="B91C1C")
+    thin_side = Side(border_style="thin", color="000000")
+    border_all = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    # --- Kop Surat PT. MANNA (Rows 1-4) ---
+    for r in range(1, 5):
+        ws.row_dimensions[r].height = 20
+
+    kop_path = models.resolve_asset_path("kop_penawaran_header.png")
+    if kop_path.is_file():
+        img_hdr = XLImage(str(kop_path))
+        img_hdr.width = 640
+        img_hdr.height = int(640 * (img_hdr.height / max(1, img_hdr.width)))
+        ws.add_image(img_hdr, "A1")
+    else:
+        ws.merge_cells(start_row=1, start_column=1, end_row=2, end_column=total_cols)
+        c_kop = ws.cell(row=1, column=1, value="PT. MANNA ENGINEERING TEKNIK INDONESIA")
+        c_kop.font = font_kop
+        c_kop.alignment = Alignment(horizontal="center", vertical="center")
+
+    # --- Tanggal (Row 6) ---
+    ws.row_dimensions[5].height = 10
+    ws.row_dimensions[6].height = 18
+    ws.merge_cells(start_row=6, start_column=1, end_row=6, end_column=min(4, total_cols))
+    ws.cell(row=6, column=1, value=f"{kota}, {tgl_str}").font = font_reg
+
+    # --- Header 2 Kolom: Kiri (PENAWARAN HARGA, NO:, NO PR:) | Kanan (Klien & Alamat) ---
+    left_end = max(2, total_cols // 2)
+    right_start = min(total_cols, left_end + 1)
+
+    ws.row_dimensions[8].height = 19
+    ws.merge_cells(start_row=8, start_column=1, end_row=8, end_column=left_end)
+    ws.cell(row=8, column=1, value="PENAWARAN HARGA").font = font_bold
+
+    ws.row_dimensions[10].height = 18
+    ws.merge_cells(start_row=10, start_column=1, end_row=10, end_column=left_end)
+    ws.cell(row=10, column=1, value=f"NO: {no_penawaran}").font = font_reg
+
+    ws.row_dimensions[11].height = 18
+    ws.merge_cells(start_row=11, start_column=1, end_row=11, end_column=left_end)
+    ws.cell(row=11, column=1, value=f"NO PR: {no_pr}" if no_pr else "NO PR: ").font = font_reg
+
+    # Blok kanan (Klien, Alamat, Kepada, Departemen) mulai baris 8
+    right_lines: list[tuple[str, bool]] = [(nama_klien, True)]
+    if alamat_klien:
+        for ln in alamat_klien.splitlines():
+            if ln.strip():
+                right_lines.append((ln.strip(), False))
+    if pic_klien:
+        right_lines.append((f"Kepada : {pic_klien}", False))
+    if departemen_klien:
+        right_lines.append((f"               {departemen_klien}" if pic_klien else departemen_klien, False))
+
+    r_right = 8
+    for txt, is_b in right_lines:
+        ws.row_dimensions[r_right].height = 18
+        ws.merge_cells(start_row=r_right, start_column=right_start, end_row=r_right, end_column=total_cols)
+        c_rt = ws.cell(row=r_right, column=right_start, value=txt)
+        c_rt.font = font_bold if is_b else font_reg
+        c_rt.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        r_right += 1
+
+    # --- Salam Pembuka ---
+    salam_row = max(13, r_right + 1)
+    ws.row_dimensions[salam_row].height = 18
+    ws.merge_cells(start_row=salam_row, start_column=1, end_row=salam_row, end_column=total_cols)
+    ws.cell(row=salam_row, column=1, value="Dengan hormat,").font = font_reg
+
+    ws.row_dimensions[salam_row + 1].height = 18
+    ws.merge_cells(start_row=salam_row + 1, start_column=1, end_row=salam_row + 1, end_column=total_cols)
+    ws.cell(
+        row=salam_row + 1,
+        column=1,
+        value="Dengan ini kami mengajukan penawaran harga, dengan perincian sebagai berikut:",
+    ).font = font_reg
+
+    # --- Header Tabel Multi-Item ---
+    hdr_row = salam_row + 3
+    ws.row_dimensions[hdr_row].height = 24
+    qty_c = col_idx["qty"]
+    sat_c = col_idx["satuan"]
+    for idx, (key, title, _) in enumerate(cols_def, start=1):
+        cell = ws.cell(row=hdr_row, column=idx, value=title if key != "satuan" else None)
+        cell.font = font_tbl_hdr
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border_all
+    ws.merge_cells(start_row=hdr_row, start_column=qty_c, end_row=hdr_row, end_column=sat_c)
+
+    # --- Baris Item ---
+    first_item_row = hdr_row + 1
+    curr_row = first_item_row
+    qty_ltr = get_column_letter(qty_c)
+    price_ltr = get_column_letter(col_idx["harga_satuan"])
+    amt_ltr = get_column_letter(col_idx["amount"])
+
+    for idx_it, it in enumerate(items, start=1):
+        qty_v = max(1, int(it.get("qty", 1) or 1))
+        price_v = float(it.get("harga_satuan", 0.0) or 0.0)
+        part_str = str(it.get("part_name", "") or "")
+        ws.row_dimensions[curr_row].height = max(20, min(60, 16 + (len(part_str) // 26) * 13))
+
+        row_values = {
+            "no": idx_it,
+            "item_number": str(it.get("item_number", "") or ""),
+            "no_cs": str(it.get("no_cs", "") or ""),
+            "drawing_no": str(it.get("drawing_no", "") or ""),
+            "part_name": part_str,
+            "material": str(it.get("material", "") or ""),
+            "type_of_work": str(it.get("type_of_work", "") or ""),
+            "qty": qty_v,
+            "satuan": str(it.get("satuan", "UNIT") or "UNIT"),
+            "harga_satuan": price_v,
+            "amount": f"={qty_ltr}{curr_row}*{price_ltr}{curr_row}",
+        }
+        for c_pos, (key, _, _) in enumerate(cols_def, start=1):
+            c = ws.cell(row=curr_row, column=c_pos, value=row_values[key])
+            c.font = font_tbl_row
+            c.border = border_all
+            if key == "part_name":
+                c.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            elif key in ("harga_satuan", "amount"):
+                c.alignment = Alignment(horizontal="right", vertical="center")
+                c.number_format = "#,##0"
+            elif key == "qty":
+                c.alignment = Alignment(horizontal="center", vertical="center")
+                c.number_format = "#,##0"
+            else:
+                c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        curr_row += 1
+
+    last_item_row = max(first_item_row, curr_row - 1)
+
+    # --- Baris TOTAL : ---
+    tot_row = curr_row
+    ws.row_dimensions[tot_row].height = 22
+    price_c = col_idx["harga_satuan"]
+    amt_c = col_idx["amount"]
+    for c_pos in range(1, total_cols + 1):
+        c = ws.cell(row=tot_row, column=c_pos, value="")
+        c.font = font_tbl_hdr
+        c.border = border_all
+    c_tot_lbl = ws.cell(row=tot_row, column=price_c, value="TOTAL :")
+    c_tot_lbl.font = font_tbl_hdr
+    c_tot_lbl.alignment = Alignment(horizontal="right", vertical="center")
+    c_tot_lbl.border = border_all
+
+    c_tot_val = ws.cell(row=tot_row, column=amt_c, value=f"=SUM({amt_ltr}{first_item_row}:{amt_ltr}{last_item_row})")
+    c_tot_val.font = font_tbl_hdr
+    c_tot_val.number_format = "#,##0"
+    c_tot_val.alignment = Alignment(horizontal="right", vertical="center")
+    c_tot_val.border = border_all
+
+    # --- Syarat & Ketentuan ---
+    term_row = tot_row + 2
+    lbl_end = max(3, total_cols - 3)
+    val_start = min(total_cols, lbl_end + 1)
+    for lbl_txt, val_txt in (
+        ("Perkiraan penyerahan barang", f": {perkiraan}"),
+        ("Masa berlakunya penawaran", f": {masa_berlaku}"),
+        ("Syarat pembayaran", f": {syarat_bayar}"),
+    ):
+        ws.row_dimensions[term_row].height = 18
+        ws.merge_cells(start_row=term_row, start_column=1, end_row=term_row, end_column=lbl_end)
+        ws.cell(row=term_row, column=1, value=lbl_txt).font = font_reg
+        ws.merge_cells(start_row=term_row, start_column=val_start, end_row=term_row, end_column=total_cols)
+        ws.cell(row=term_row, column=val_start, value=val_txt).font = font_reg
+        term_row += 1
+
+    if catatan_pajak:
+        ws.row_dimensions[term_row].height = 18
+        ws.merge_cells(start_row=term_row, start_column=1, end_row=term_row, end_column=total_cols)
+        ws.cell(row=term_row, column=1, value=catatan_pajak).font = font_reg
+        term_row += 1
+
+    for close_ln in (
+        "Demikian penawaran harga yang dapat kami sampaikan.",
+        "Sambil menunggu kabar baik dari bapak kami ucapkan terima kasih.",
+    ):
+        ws.row_dimensions[term_row].height = 18
+        ws.merge_cells(start_row=term_row, start_column=1, end_row=term_row, end_column=total_cols)
+        ws.cell(row=term_row, column=1, value=close_ln).font = font_reg
+        term_row += 1
+
+    # --- Tanda Tangan & Stempel ---
+    sig_start_row = term_row + 1
+    sig_col = max(1, total_cols - 2)
+    ws.row_dimensions[sig_start_row].height = 18
+    ws.merge_cells(start_row=sig_start_row, start_column=sig_col, end_row=sig_start_row, end_column=total_cols)
+    ws.cell(row=sig_start_row, column=sig_col, value="Hormat kami").font = font_reg
+
+    for r_sp in range(sig_start_row + 1, sig_start_row + 5):
+        ws.row_dimensions[r_sp].height = 20
+
+    if tampilkan_ttd:
+        ttd_path = models.resolve_asset_path("ttd_yohanes_susanto.png")
+        if ttd_path.is_file():
+            img_ttd = XLImage(str(ttd_path))
+            img_ttd.width = 130
+            img_ttd.height = int(130 * (img_ttd.height / max(1, img_ttd.width)))
+            ws.add_image(img_ttd, f"{get_column_letter(sig_col)}{sig_start_row + 1}")
+
+    name_row = sig_start_row + 5
+    ws.row_dimensions[name_row].height = 18
+    ws.merge_cells(start_row=name_row, start_column=sig_col, end_row=name_row, end_column=total_cols)
+    ws.cell(row=name_row, column=sig_col, value=penandatangan).font = font_reg
+
+    # --- Footer Alamat PT. MANNA ---
+    foot_row = name_row + 2
+    ws.row_dimensions[foot_row].height = 28
+    ws.merge_cells(start_row=foot_row, start_column=1, end_row=foot_row, end_column=total_cols)
+    c_ft = ws.cell(
+        row=foot_row,
+        column=1,
+        value="Taman Galaxi Jl. Galaxi Raya Blok B 289B Bekasi Selatan — Telp. (021) 82436580",
+    )
+    c_ft.font = font_footer
+    c_ft.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
 
