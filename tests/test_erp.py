@@ -1327,3 +1327,198 @@ def test_master_supplier_crud_po_and_surat_jalan(erp_env):
     assert ok_del_sup
 
 
+def test_penawaran_hide_unhide_optional_columns(erp_env):
+    import main as erp_main
+
+    staf2 = services.login_user("staf 2", "123")
+    sq, msg = services.buat_penawaran(
+        staf2,
+        {
+            "no_penawaran": "Ph-MANNA/0555 - XII/2026",
+            "tanggal": "2026-12-03",
+            "nama_klien": "PT Klien Tanpa Kode",
+            "alamat_klien": "Bekasi",
+            "show_item_number": False,
+            "show_no_cs": False,
+            "show_type_of_work": False,
+            "items": [
+                {
+                    "item_number": "IGNORED-ITEM",
+                    "no_cs": "IGNORED-CS",
+                    "part_name": "JIG WELDING FRAME",
+                    "type_of_work": "IGNORED-WORK",
+                    "qty": 2,
+                    "satuan": "UNIT",
+                    "harga_satuan": 3_500_000,
+                }
+            ],
+        },
+    )
+    assert sq is not None, msg
+    assert sq.show_item_number is False
+    assert sq.show_no_cs is False
+    assert sq.show_type_of_work is False
+
+    # Preview HTML hides all 3 optional columns
+    html_hidden = erp_main._build_quotation_preview_html(erp_main._sq_to_payload(sq))
+    assert "Part Name" in html_hidden
+    assert "JIG WELDING FRAME" in html_hidden
+    assert ">Item Number<" not in html_hidden
+    assert ">NO CS<" not in html_hidden
+    assert ">Type of Work<" not in html_hidden
+    assert "IGNORED-ITEM" not in html_hidden
+    assert "IGNORED-CS" not in html_hidden
+    assert "IGNORED-WORK" not in html_hidden
+
+    # PDF generation with all 3 optional columns hidden succeeds cleanly
+    pdf_hidden = pdf_gen.generate_penawaran_pdf(sq)
+    assert pdf_hidden.startswith(b"%PDF-") and len(pdf_hidden) > 50_000
+
+    # Unhide only Type of Work & Item Number via update_penawaran
+    sq_upd, msg_u = services.update_penawaran(
+        staf2,
+        sq.id,
+        {
+            "no_penawaran": "Ph-MANNA/0555 - XII/2026",
+            "tanggal": "2026-12-03",
+            "nama_klien": "PT Klien Tanpa Kode",
+            "show_item_number": True,
+            "show_no_cs": False,
+            "show_type_of_work": True,
+            "items": [
+                {
+                    "item_number": "ITM-01",
+                    "no_cs": "CS-HIDDEN",
+                    "part_name": "JIG WELDING FRAME",
+                    "type_of_work": "FABRICATION",
+                    "qty": 2,
+                    "satuan": "UNIT",
+                    "harga_satuan": 3_500_000,
+                }
+            ],
+        },
+    )
+    assert sq_upd is not None, msg_u
+    assert sq_upd.show_item_number is True
+    assert sq_upd.show_no_cs is False
+    assert sq_upd.show_type_of_work is True
+
+    html_partial = erp_main._build_quotation_preview_html(erp_main._sq_to_payload(sq_upd))
+    assert ">Item Number<" in html_partial
+    assert "ITM-01" in html_partial
+    assert ">Type of Work<" in html_partial
+    assert "FABRICATION" in html_partial
+    assert ">NO CS<" not in html_partial
+    assert "CS-HIDDEN" not in html_partial
+
+    pdf_partial = pdf_gen.generate_penawaran_pdf(sq_upd)
+    assert pdf_partial.startswith(b"%PDF-") and len(pdf_partial) > 50_000
+
+
+def test_preprinted_form_jadi_excel_exports(erp_env):
+    from io import BytesIO
+    import openpyxl
+
+    staf1 = services.login_user("staf 1", "123")
+    staf2 = services.login_user("staf 2", "123")
+
+    sup, _ = services.buat_supplier(
+        staf1,
+        {
+            "kode_supplier": "SUP-XLS-01",
+            "nama_supplier": "PT Material Excel Utama",
+            "pic": "Bp. Andi",
+            "telepon": "021-777888",
+            "alamat": "Jl. Industri Raya No. 88, Bekasi",
+        },
+    )
+    assert sup is not None
+
+    po_sup, msg_ps = services.buat_po_supplier(
+        staf1,
+        {
+            "no_po_supplier": "PO-SUP-XLS-01",
+            "nama_supplier": sup.nama_supplier,
+            "kontak_supplier": "Bp. Andi",
+            "jatuh_tempo": str(date.today() + timedelta(days=14)),
+            "ppn_persen": 11.0,
+            "items": [
+                {"nama_item": "Plat S45C", "spesifikasi": "20mm", "qty": 2, "satuan": "lembar", "harga_satuan": 1_500_000},
+                {"nama_item": "Baut M12", "spesifikasi": "SUS304", "qty": 100, "satuan": "pcs", "harga_satuan": 5_000},
+            ],
+        },
+    )
+    assert po_sup is not None, msg_ps
+
+    # 1) PO Supplier Form Jadi Excel
+    po_xls = services.export_po_supplier_form_excel(po_sup)
+    assert po_xls[:2] == b"PK"
+    wb_po = openpyxl.load_workbook(BytesIO(po_xls), data_only=False)
+    ws_po = wb_po.active
+    assert str(ws_po.page_setup.paperSize) == str(ws_po.PAPERSIZE_A4)
+    assert ws_po.page_setup.orientation == ws_po.ORIENTATION_PORTRAIT
+    assert ws_po.views.sheetView[0].showGridLines is True
+    assert ws_po.print_options.gridLines is False
+    po_vals = [str(cell.value) for row in ws_po.iter_rows() for cell in row if cell.value is not None]
+    assert any("PT Material Excel Utama" in v for v in po_vals)
+    assert any("PO-SUP-XLS-01" in v for v in po_vals)
+    assert any("Plat S45C" in v for v in po_vals)
+    assert any(v.startswith("=SUM(") for v in po_vals)
+    assert any(v.startswith("=ROUND(") for v in po_vals)
+
+    # 2) Surat Jalan ke Supplier Form Jadi Excel
+    sj_sup_xls = services.export_surat_jalan_po_supplier_excel(po_sup, no_pol="B 9999 ABC")
+    assert sj_sup_xls[:2] == b"PK"
+    wb_sjs = openpyxl.load_workbook(BytesIO(sj_sup_xls), data_only=False)
+    ws_sjs = wb_sjs.active
+    assert ws_sjs.print_options.gridLines is False
+    sjs_vals = [str(cell.value) for row in ws_sjs.iter_rows() for cell in row if cell.value is not None]
+    assert any("PT Material Excel Utama" in v for v in sjs_vals)
+    assert any("B 9999 ABC" in v for v in sjs_vals)
+    assert any("Plat S45C" in v for v in sjs_vals)
+
+    # 3) Customer Job Order -> Surat Jalan Form Jadi Excel & Invoice Form Jadi Excel
+    jo, msg_jo = services.buat_job_order(
+        staf2,
+        {
+            "no_po": "PO-CUST-XLS-01",
+            "nama_klien": "PT Customer Excel",
+            "deadline": str(date.today() + timedelta(days=10)),
+            "items": [
+                {"nama_item": "Jig Machining", "spesifikasi": "Presisi CNC", "qty": 3, "satuan": "unit", "harga_satuan": 2_000_000},
+            ],
+        },
+    )
+    assert jo is not None, msg_jo
+
+    sj_xls = services.export_surat_jalan_form_excel(
+        jo,
+        qty_kirim=2,
+        no_pol="B 1234 XYZ",
+        tujuan_nama=sup.nama_supplier,
+        tujuan_alamat=sup.alamat,
+    )
+    assert sj_xls[:2] == b"PK"
+    wb_sj = openpyxl.load_workbook(BytesIO(sj_xls), data_only=False)
+    ws_sj = wb_sj.active
+    assert ws_sj.print_options.gridLines is False
+    sj_vals = [str(cell.value) for row in ws_sj.iter_rows() for cell in row if cell.value is not None]
+    assert any("PT Material Excel Utama" in v for v in sj_vals)
+    assert any("PO-CUST-XLS-01" in v for v in sj_vals)
+    assert any("Jig Machining" in v for v in sj_vals)
+
+    inv_xls = services.export_invoice_form_excel(jo, ppn_persen=11.0)
+    assert inv_xls[:2] == b"PK"
+    wb_inv = openpyxl.load_workbook(BytesIO(inv_xls), data_only=False)
+    ws_inv = wb_inv.active
+    assert ws_inv.print_options.gridLines is False
+    inv_vals = [str(cell.value) for row in ws_inv.iter_rows() for cell in row if cell.value is not None]
+    assert any("PT Customer Excel" in v for v in inv_vals)
+    assert any("PO-CUST-XLS-01" in v for v in inv_vals)
+    assert any("Jig Machining" in v for v in inv_vals)
+    assert any("Rupiah" in v for v in inv_vals)
+    assert any(v.startswith("=SUM(") for v in inv_vals)
+    assert any(v.startswith("=ROUND(") for v in inv_vals)
+
+
+

@@ -721,6 +721,9 @@ def _parse_sq_payload(data: dict) -> tuple[Optional[dict], str]:
         "catatan_pajak": str(data.get("catatan_pajak", "Harga belum termasuk PPN 11%")).strip(),
         "nama_penandatangan": str(data.get("nama_penandatangan", "Yohanes Susanto")).strip() or "Yohanes Susanto",
         "tampilkan_ttd": bool(data.get("tampilkan_ttd", True)),
+        "show_item_number": bool(data.get("show_item_number", True)),
+        "show_no_cs": bool(data.get("show_no_cs", True)),
+        "show_type_of_work": bool(data.get("show_type_of_work", True)),
         "items": items,
         "subtotal": subtotal,
     }, ""
@@ -760,6 +763,9 @@ def buat_penawaran(user: dict, data: dict) -> tuple[Optional[SalesQuotation], st
             catatan_pajak=parsed["catatan_pajak"],
             nama_penandatangan=parsed["nama_penandatangan"],
             tampilkan_ttd=parsed["tampilkan_ttd"],
+            show_item_number=parsed["show_item_number"],
+            show_no_cs=parsed["show_no_cs"],
+            show_type_of_work=parsed["show_type_of_work"],
         )
         session.add(sq)
         catat_log(
@@ -815,6 +821,9 @@ def update_penawaran(user: dict, sq_id: int, data: dict) -> tuple[Optional[Sales
         sq.catatan_pajak = parsed["catatan_pajak"]
         sq.nama_penandatangan = parsed["nama_penandatangan"]
         sq.tampilkan_ttd = parsed["tampilkan_ttd"]
+        sq.show_item_number = parsed["show_item_number"]
+        sq.show_no_cs = parsed["show_no_cs"]
+        sq.show_type_of_work = parsed["show_type_of_work"]
 
         catat_log(
             session,
@@ -2636,3 +2645,519 @@ def export_laporan_excel(user: dict) -> tuple[Optional[bytes], str]:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue(), "Laporan Excel berhasil dibuat."
+
+
+# --- EXPORT EXCEL FORM JADI (PRE-PRINTED PT MANNA: PO SUPPLIER, SURAT JALAN, INVOICE) ---
+_EXCEL_BULAN_ID = (
+    "",
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+)
+
+
+def _excel_terbilang_int(n: int) -> str:
+    satuan = (
+        "",
+        "Satu",
+        "Dua",
+        "Tiga",
+        "Empat",
+        "Lima",
+        "Enam",
+        "Tujuh",
+        "Delapan",
+        "Sembilan",
+        "Sepuluh",
+        "Sebelas",
+    )
+    if n < 0:
+        return f"Minus {_excel_terbilang_int(-n)}"
+    if n < 12:
+        return satuan[n]
+    if n < 20:
+        return f"{satuan[n - 10]} Belas"
+    if n < 100:
+        return f"{satuan[n // 10]} Puluh {_excel_terbilang_int(n % 10)}".strip()
+    if n < 200:
+        return f"Seratus {_excel_terbilang_int(n - 100)}".strip()
+    if n < 1000:
+        return f"{satuan[n // 100]} Ratus {_excel_terbilang_int(n % 100)}".strip()
+    if n < 2000:
+        return f"Seribu {_excel_terbilang_int(n - 1000)}".strip()
+    if n < 1_000_000:
+        return f"{_excel_terbilang_int(n // 1000)} Ribu {_excel_terbilang_int(n % 1000)}".strip()
+    if n < 1_000_000_000:
+        return f"{_excel_terbilang_int(n // 1_000_000)} Juta {_excel_terbilang_int(n % 1_000_000)}".strip()
+    return f"{_excel_terbilang_int(n // 1_000_000_000)} Miliar {_excel_terbilang_int(n % 1_000_000_000)}".strip()
+
+
+def _excel_terbilang_rupiah(amount: float) -> str:
+    angka = int(round(float(amount or 0.0)))
+    if angka == 0:
+        return "Nol Rupiah"
+    return f"{_excel_terbilang_int(angka)} Rupiah"
+
+
+def _setup_preprinted_sheet(ws, *, center_h: bool = False, left_in: float = 0.25, right_in: float = 0.25, top_in: float = 0.15, bottom_in: float = 0.15) -> None:
+    """Konfigurasi kertas A4 Portrait tanpa garis cetak agar siap diprint ke blangko Form Jadi & mudah digeser manual."""
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_margins.left = left_in
+    ws.page_margins.right = right_in
+    ws.page_margins.top = top_in
+    ws.page_margins.bottom = bottom_in
+    ws.page_margins.header = 0.0
+    ws.page_margins.footer = 0.0
+    ws.print_options.horizontalCentered = center_h
+    ws.print_options.gridLines = False
+    ws.views.sheetView[0].showGridLines = True
+
+
+def export_po_supplier_form_excel(po_sup, company: Optional[CompanyProfile] = None) -> bytes:
+    """Export Excel (.xlsx) siap cetak & mudah disesuaikan manual untuk Form Jadi PO SUPPLIER (211x161mm pada A4)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "PO Form Jadi"
+    _setup_preprinted_sheet(ws, center_h=True, left_in=0.25, right_in=0.25, top_in=0.15, bottom_in=0.15)
+
+    # Lebar kolom meniru blangko fisik PO PT MANNA (QTY | DESCRIPTION | UNIT PRICE | AMOUNT)
+    col_widths = {"A": 4, "B": 13, "C": 44, "D": 17, "E": 19}
+    for col_l, w in col_widths.items():
+        ws.column_dimensions[col_l].width = w
+
+    # Ruang kop blangko fisik di atas (sekitar 42 mm -> ~119 pt)
+    for r in range(1, 7):
+        ws.row_dimensions[r].height = 19.5
+
+    font_reg = Font(name="Arial", size=9.5)
+    font_bold = Font(name="Arial", size=10, bold=True)
+    font_sm = Font(name="Arial", size=8.5)
+    font_italic = Font(name="Arial", size=8.5, italic=True)
+
+    alamat_sup = (getattr(po_sup, "alamat_supplier", "") or "").strip() or cari_alamat_supplier(po_sup.nama_supplier)
+    kontak_sup = (getattr(po_sup, "kontak_supplier", "") or "").strip()
+    ref_po = (getattr(po_sup, "referensi_po_customer", "") or "").strip()
+
+    # Area Header Data (Baris 7..11 -> y ~42..68mm)
+    ws.row_dimensions[7].height = 16
+    ws.row_dimensions[8].height = 16
+    ws.row_dimensions[9].height = 16
+    ws.row_dimensions[10].height = 16
+    ws.row_dimensions[11].height = 16
+
+    # Kiri: NO. PO & DATE
+    ws["B8"] = po_sup.no_po_supplier
+    ws["B8"].font = font_bold
+    ws["B10"] = po_sup.tanggal_po.strftime("%d-%m-%Y") if isinstance(po_sup.tanggal_po, date) else str(po_sup.tanggal_po)
+    ws["B10"].font = font_reg
+
+    # Kanan: TO. Nama Supplier, Alamat, Kontak, Ref. PO
+    ws.merge_cells("D7:E7")
+    ws["D7"] = po_sup.nama_supplier
+    ws["D7"].font = font_bold
+    ws["D7"].alignment = Alignment(horizontal="left", vertical="center")
+
+    detail_lines = [p for p in (alamat_sup, kontak_sup) if p]
+    ws.merge_cells("D8:E9")
+    ws["D8"] = "\n".join(detail_lines)
+    ws["D8"].font = font_sm
+    ws["D8"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    if ref_po:
+        ws.merge_cells("D10:E10")
+        ws["D10"] = f"Ref. PO: {ref_po}"
+        ws["D10"].font = font_italic
+        ws["D10"].alignment = Alignment(horizontal="left", vertical="center")
+
+    # Ruang header kolom cetak fisik (baris 12..13)
+    ws.row_dimensions[12].height = 14
+    ws.row_dimensions[13].height = 16
+
+    # Isi item mulai baris 14 (maks 9 baris data agar pas ke kotak TOTAL baris 24)
+    items = get_po_supplier_items(po_sup)
+    start_row = 14
+    curr_row = start_row
+    for it in items:
+        ws.row_dimensions[curr_row].height = 18
+        sat = it.get("satuan", "pcs") or "pcs"
+        spec = (it.get("spesifikasi", "") or "").strip()
+        desc_full = f"{it['nama_item']} ({spec})" if spec else it["nama_item"]
+
+        c_qty = ws.cell(row=curr_row, column=2, value=f"{it['qty']} {sat}")
+        c_qty.font = font_reg
+        c_qty.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_desc = ws.cell(row=curr_row, column=3, value=desc_full)
+        c_desc.font = font_reg
+        c_desc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        c_price = ws.cell(row=curr_row, column=4, value=float(it["harga_satuan"]))
+        c_price.font = font_reg
+        c_price.number_format = "#,##0"
+        c_price.alignment = Alignment(horizontal="right", vertical="center")
+
+        c_amt = ws.cell(row=curr_row, column=5, value=float(it["subtotal"]))
+        c_amt.font = font_reg
+        c_amt.number_format = "#,##0"
+        c_amt.alignment = Alignment(horizontal="right", vertical="center")
+        curr_row += 1
+
+    last_item_row = max(start_row, curr_row - 1)
+    ppn_persen = float(getattr(po_sup, "ppn_persen", 0.0) or 0.0)
+    if ppn_persen > 0:
+        ppn_row = max(curr_row, 22)
+        ws.row_dimensions[ppn_row].height = 17
+        ws.cell(row=ppn_row, column=3, value=f"PPN {ppn_persen:g}%").font = font_reg
+        c_ppn = ws.cell(row=ppn_row, column=5, value=f"=ROUND(SUM(E{start_row}:E{last_item_row})*{ppn_persen / 100.0},0)")
+        c_ppn.font = font_reg
+        c_ppn.number_format = "#,##0"
+        c_ppn.alignment = Alignment(horizontal="right", vertical="center")
+        total_row = ppn_row + 1
+        total_formula = f"=SUM(E{start_row}:E{last_item_row})+E{ppn_row}"
+    else:
+        total_row = max(curr_row + 1, 23)
+        total_formula = f"=SUM(E{start_row}:E{last_item_row})"
+
+    for r in range(curr_row, total_row):
+        if ws.row_dimensions[r].height is None:
+            ws.row_dimensions[r].height = 16
+
+    ws.row_dimensions[total_row].height = 20
+    c_tot = ws.cell(row=total_row, column=5, value=total_formula)
+    c_tot.font = font_bold
+    c_tot.number_format = "#,##0"
+    c_tot.alignment = Alignment(horizontal="right", vertical="center")
+
+    # SAY : Terbilang
+    say_row = total_row + 2
+    ws.row_dimensions[total_row + 1].height = 10
+    ws.row_dimensions[say_row].height = 28
+    ws.merge_cells(start_row=say_row, start_column=3, end_row=say_row, end_column=5)
+    c_say = ws.cell(row=say_row, column=3, value=_excel_terbilang_rupiah(po_sup.total_nilai))
+    c_say.font = font_italic
+    c_say.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_surat_jalan_form_excel(
+    jo,
+    qty_kirim: int = 0,
+    no_pol: str = "",
+    tujuan_nama: str = "",
+    tujuan_alamat: str = "",
+    company: Optional[CompanyProfile] = None,
+) -> bytes:
+    """Export Excel (.xlsx) siap cetak & mudah disesuaikan manual untuk Form Jadi SURAT JALAN (211x161mm pada A4)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "SJ Form Jadi"
+    _setup_preprinted_sheet(ws, center_h=True, left_in=0.25, right_in=0.25, top_in=0.10, bottom_in=0.15)
+
+    # Lebar kolom meniru blangko fisik Surat Jalan PT MANNA
+    col_widths = {"A": 4, "B": 14, "C": 44, "D": 22, "E": 12}
+    for col_l, w in col_widths.items():
+        ws.column_dimensions[col_l].width = w
+
+    font_reg = Font(name="Arial", size=9.5)
+    font_bold = Font(name="Arial", size=10, bold=True)
+    font_sm = Font(name="Arial", size=8.5)
+    font_italic = Font(name="Arial", size=8.5, italic=True)
+
+    today = date.today()
+    # Baris 1: Bekasi, <DD Bulan> 20<YY>
+    ws.row_dimensions[1].height = 16
+    ws["D1"] = f"{today.day:02d} {_EXCEL_BULAN_ID[today.month]}"
+    ws["D1"].font = font_reg
+    ws["D1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws["E1"] = today.strftime("%y")
+    ws["E1"].font = font_reg
+    ws["E1"].alignment = Alignment(horizontal="left", vertical="center")
+
+    for r in range(2, 5):
+        ws.row_dimensions[r].height = 16
+
+    nama_tujuan = (tujuan_nama or "").strip() or jo.nama_klien
+    alamat_tujuan = (tujuan_alamat or "").strip()
+    if not alamat_tujuan:
+        if (tujuan_nama or "").strip():
+            alamat_tujuan = cari_alamat_supplier(nama_tujuan) or cari_alamat_klien(nama_tujuan)
+        else:
+            alamat_tujuan = cari_alamat_klien(jo.nama_klien)
+
+    # Blok Customer / Supplier Tujuan (kanan, baris 5..7)
+    ws.row_dimensions[5].height = 17
+    ws.row_dimensions[6].height = 17
+    ws.row_dimensions[7].height = 17
+    ws.merge_cells("D5:E5")
+    ws["D5"] = nama_tujuan
+    ws["D5"].font = font_bold
+    ws["D5"].alignment = Alignment(horizontal="left", vertical="center")
+
+    ws.merge_cells("D6:E7")
+    ws["D6"] = alamat_tujuan if alamat_tujuan else f"Ref. PO: {jo.no_po}"
+    ws["D6"].font = font_sm
+    ws["D6"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    # Kiri: SURAT JALAN No. & No. Pol (baris 8..9)
+    ws.row_dimensions[8].height = 16
+    ws.row_dimensions[9].height = 16
+    ws["C8"] = f"SJ/{jo.no_po}"
+    ws["C8"].font = font_bold
+    if (no_pol or "").strip():
+        ws["C9"] = no_pol.strip()
+        ws["C9"].font = font_reg
+
+    # Spasi header tabel fisik (baris 10..11)
+    ws.row_dimensions[10].height = 14
+    ws.row_dimensions[11].height = 16
+
+    # 10 baris item (baris 12..21, pitch ~19 pt sesuai garis fisik)
+    items = get_job_order_items(jo)
+    qty_tampil = int(qty_kirim) if qty_kirim > 0 else int(jo.qty_order)
+    curr_row = 12
+    for it in items:
+        ws.row_dimensions[curr_row].height = 19.5
+        sat = it.get("satuan", "pcs") or "pcs"
+        qty_str = f"{qty_tampil} {sat}" if len(items) == 1 else f"{it['qty']} {sat}"
+        spec = (it.get("spesifikasi", "") or "").strip()
+        desc_full = f"{it['nama_item']} - {spec}" if spec else it["nama_item"]
+
+        c_q = ws.cell(row=curr_row, column=2, value=qty_str)
+        c_q.font = font_reg
+        c_q.alignment = Alignment(horizontal="center", vertical="center")
+
+        ws.merge_cells(start_row=curr_row, start_column=3, end_row=curr_row, end_column=5)
+        c_d = ws.cell(row=curr_row, column=3, value=desc_full)
+        c_d.font = font_reg
+        c_d.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+        curr_row += 1
+
+    if len(items) > 1 or int(getattr(jo, "open_qty", 0) or 0) > 0:
+        ws.row_dimensions[curr_row].height = 18
+        ws.merge_cells(start_row=curr_row, start_column=3, end_row=curr_row, end_column=5)
+        c_note = ws.cell(
+            row=curr_row,
+            column=3,
+            value=f"PO: {jo.no_po} | Kirim saat ini: {qty_tampil} unit | Total Order: {jo.qty_order} | Sisa: {jo.open_qty}",
+        )
+        c_note.font = font_italic
+        c_note.alignment = Alignment(horizontal="left", vertical="center")
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def export_surat_jalan_po_supplier_excel(
+    po_sup,
+    no_pol: str = "",
+    company: Optional[CompanyProfile] = None,
+) -> bytes:
+    """Export Excel (.xlsx) Form Jadi Surat Jalan yang ditujukan ke Supplier dari PO Supplier & Master Supplier."""
+    from types import SimpleNamespace
+
+    alamat_sup = (getattr(po_sup, "alamat_supplier", "") or "").strip() or cari_alamat_supplier(po_sup.nama_supplier)
+    adapter = SimpleNamespace(
+        no_po=po_sup.no_po_supplier,
+        nama_klien=po_sup.nama_supplier,
+        tanggal_po=po_sup.tanggal_po,
+        deadline=po_sup.jatuh_tempo,
+        deskripsi_jasa=po_sup.deskripsi_barang,
+        spesifikasi_produk=getattr(po_sup, "spesifikasi_produk", ""),
+        items_json=getattr(po_sup, "items_json", "[]"),
+        qty_order=po_sup.qty,
+        open_qty=0,
+        harga_satuan=po_sup.harga_satuan,
+        total_nilai_po=po_sup.total_nilai,
+        dp_masuk=po_sup.dibayar,
+        status_bayar=po_sup.status_bayar,
+    )
+    return export_surat_jalan_form_excel(
+        adapter,
+        qty_kirim=int(po_sup.qty),
+        no_pol=no_pol,
+        tujuan_nama=po_sup.nama_supplier,
+        tujuan_alamat=alamat_sup,
+        company=company,
+    )
+
+
+def export_invoice_form_excel(
+    jo,
+    ppn_persen: float = 0.0,
+    company: Optional[CompanyProfile] = None,
+) -> bytes:
+    """Export Excel (.xlsx) siap cetak & mudah disesuaikan manual untuk Form Jadi INVOICE (161x211mm pas tengah A4)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font
+
+    profile = company or get_company_profile()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Invoice Form Jadi"
+    # Horizontal centered di A4 (meniru blangko fisik Invoice 161x211mm pas di tengah A4!)
+    _setup_preprinted_sheet(ws, center_h=True, left_in=0.95, right_in=0.95, top_in=0.20, bottom_in=0.20)
+
+    # Total lebar ~72 char (~161mm) -> No | Nama Barang | Qty | Harga Satuan | Jumlah
+    col_widths = {"A": 5, "B": 34, "C": 9, "D": 14, "E": 16}
+    for col_l, w in col_widths.items():
+        ws.column_dimensions[col_l].width = w
+
+    font_reg = Font(name="Arial", size=9)
+    font_bold = Font(name="Arial", size=9.5, bold=True)
+    font_sm = Font(name="Arial", size=8)
+    font_italic = Font(name="Arial", size=8, italic=True)
+
+    # Ruang kop blangko fisik Invoice di atas (~48 mm)
+    for r in range(1, 8):
+        ws.row_dimensions[r].height = 19
+
+    today = date.today()
+    alamat_klien = cari_alamat_klien(jo.nama_klien)
+
+    # Area Header Data (baris 8..11)
+    for r in range(8, 12):
+        ws.row_dimensions[r].height = 16
+
+    # Kanan: Kepada Yth.
+    ws.merge_cells("C8:E8")
+    ws["C8"] = jo.nama_klien
+    ws["C8"].font = font_bold
+    ws["C8"].alignment = Alignment(horizontal="left", vertical="center")
+
+    ws.merge_cells("C9:E10")
+    ws["C9"] = alamat_klien
+    ws["C9"].font = font_sm
+    ws["C9"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    # Kiri: Invoice No. & Tanggal
+    ws["B9"] = f"INV/{jo.no_po}"
+    ws["B9"].font = font_bold
+    ws["B10"] = f"{today.day:02d} {_EXCEL_BULAN_ID[today.month]} {today.year}"
+    ws["B10"].font = font_reg
+
+    # Spasi header tabel fisik (baris 12..13)
+    ws.row_dimensions[12].height = 14
+    ws.row_dimensions[13].height = 16
+
+    # Item rows (mulai baris 14)
+    items = get_job_order_items(jo)
+    start_row = 14
+    curr_row = start_row
+    for idx, it in enumerate(items, start=1):
+        ws.row_dimensions[curr_row].height = 18
+        sat = it.get("satuan", "pcs") or "pcs"
+        spec = (it.get("spesifikasi", "") or "").strip()
+        desc_full = f"{it['nama_item']} - {spec}" if spec else it["nama_item"]
+
+        c_no = ws.cell(row=curr_row, column=1, value=idx)
+        c_no.font = font_reg
+        c_no.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_desc = ws.cell(row=curr_row, column=2, value=desc_full)
+        c_desc.font = font_reg
+        c_desc.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+        c_qty = ws.cell(row=curr_row, column=3, value=f"{it['qty']} {sat}")
+        c_qty.font = font_reg
+        c_qty.alignment = Alignment(horizontal="center", vertical="center")
+
+        c_price = ws.cell(row=curr_row, column=4, value=float(it["harga_satuan"]))
+        c_price.font = font_reg
+        c_price.number_format = "#,##0"
+        c_price.alignment = Alignment(horizontal="right", vertical="center")
+
+        c_amt = ws.cell(row=curr_row, column=5, value=float(it["subtotal"]))
+        c_amt.font = font_reg
+        c_amt.number_format = "#,##0"
+        c_amt.alignment = Alignment(horizontal="right", vertical="center")
+        curr_row += 1
+
+    last_item_row = max(start_row, curr_row - 1)
+    subtotal = round(sum(float(it["subtotal"]) for it in items), 2)
+    ppn_val = round(subtotal * (float(ppn_persen or 0.0) / 100.0), 2)
+    dp_val = round(float(jo.dp_masuk or 0.0), 2)
+    grand_total = max(0.0, round(subtotal + ppn_val - dp_val, 2))
+
+    # Ringkasan bawah mulai baris 22 (atau setelah item terakhir)
+    sum_row = max(curr_row + 1, 22)
+    for r in range(curr_row, sum_row):
+        ws.row_dimensions[r].height = 17
+
+    ws.row_dimensions[sum_row].height = 17
+    ws.row_dimensions[sum_row + 1].height = 17
+    ws.row_dimensions[sum_row + 2].height = 17
+    ws.row_dimensions[sum_row + 3].height = 17
+    ws.row_dimensions[sum_row + 4].height = 18
+
+    # Kolom Kanan: Subtotal, PPN, DP, Total / Sisa Tagihan (pakai formula Excel aktif!)
+    c_sub = ws.cell(row=sum_row, column=5, value=f"=SUM(E{start_row}:E{last_item_row})")
+    c_sub.font = font_reg
+    c_sub.number_format = "#,##0"
+    c_sub.alignment = Alignment(horizontal="right", vertical="center")
+
+    if ppn_persen and float(ppn_persen) > 0:
+        c_ppn = ws.cell(row=sum_row + 1, column=5, value=f"=ROUND(E{sum_row}*{float(ppn_persen) / 100.0},0)")
+        c_ppn.font = font_reg
+        c_ppn.number_format = "#,##0"
+        c_ppn.alignment = Alignment(horizontal="right", vertical="center")
+
+    if dp_val > 0:
+        c_dp = ws.cell(row=sum_row + 2, column=5, value=dp_val)
+        c_dp.font = font_reg
+        c_dp.number_format = "#,##0"
+        c_dp.alignment = Alignment(horizontal="right", vertical="center")
+
+    total_formula_parts = [f"E{sum_row}"]
+    if ppn_persen and float(ppn_persen) > 0:
+        total_formula_parts.append(f"+E{sum_row + 1}")
+    if dp_val > 0:
+        total_formula_parts.append(f"-E{sum_row + 2}")
+    c_grand = ws.cell(row=sum_row + 4, column=5, value="=" + "".join(total_formula_parts))
+    c_grand.font = font_bold
+    c_grand.number_format = "#,##0"
+    c_grand.alignment = Alignment(horizontal="right", vertical="center")
+
+    # Kolom Kiri: Catatan Rekening Bank, Ref. PO, dan Terbilang
+    rekening = (getattr(profile, "rekening_bank", "") or "").strip()
+    if rekening:
+        ws.merge_cells(start_row=sum_row + 1, start_column=1, end_row=sum_row + 2, end_column=3)
+        c_rek = ws.cell(row=sum_row + 1, column=1, value=f"Pembayaran via Transfer:\n{rekening}")
+        c_rek.font = font_sm
+        c_rek.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    ws.merge_cells(start_row=sum_row + 4, start_column=1, end_row=sum_row + 4, end_column=3)
+    c_ref = ws.cell(row=sum_row + 4, column=1, value=f"PO: {jo.no_po}")
+    c_ref.font = font_reg
+    c_ref.alignment = Alignment(horizontal="left", vertical="center")
+
+    terb_row = sum_row + 5
+    ws.row_dimensions[terb_row].height = 28
+    ws.merge_cells(start_row=terb_row, start_column=1, end_row=terb_row, end_column=5)
+    c_terb = ws.cell(row=terb_row, column=1, value=f"# {_excel_terbilang_rupiah(grand_total)} #")
+    c_terb.font = font_italic
+    c_terb.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+

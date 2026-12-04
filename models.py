@@ -241,6 +241,9 @@ class SalesQuotation(SQLModel, table=True):
     catatan_pajak: str = "Harga belum termasuk PPN 11%"
     nama_penandatangan: str = "Yohanes Susanto"
     tampilkan_ttd: bool = True
+    show_item_number: bool = True
+    show_no_cs: bool = True
+    show_type_of_work: bool = True
     status: str = "Open"  # 'Open', 'Converted to PO', 'Canceled'
 
 
@@ -373,6 +376,9 @@ def _migrate_schema(target_engine) -> None:
             ("catatan_pajak", "VARCHAR DEFAULT 'Harga belum termasuk PPN 11%'"),
             ("nama_penandatangan", "VARCHAR DEFAULT 'Yohanes Susanto'"),
             ("tampilkan_ttd", "BOOLEAN DEFAULT 1"),
+            ("show_item_number", "BOOLEAN DEFAULT 1"),
+            ("show_no_cs", "BOOLEAN DEFAULT 1"),
+            ("show_type_of_work", "BOOLEAN DEFAULT 1"),
         ],
     }
     with target_engine.begin() as conn:

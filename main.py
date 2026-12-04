@@ -765,6 +765,9 @@ def _sq_to_payload(sq) -> dict:
         "catatan_pajak": getattr(sq, "catatan_pajak", "Harga belum termasuk PPN 11%") or "",
         "nama_penandatangan": getattr(sq, "nama_penandatangan", "Yohanes Susanto") or "Yohanes Susanto",
         "tampilkan_ttd": bool(getattr(sq, "tampilkan_ttd", True)),
+        "show_item_number": bool(getattr(sq, "show_item_number", True)),
+        "show_no_cs": bool(getattr(sq, "show_no_cs", True)),
+        "show_type_of_work": bool(getattr(sq, "show_type_of_work", True)),
     }
 
 
@@ -785,6 +788,28 @@ def _build_quotation_preview_html(payload: dict) -> str:
     catatan_pajak = esc(str(payload.get("catatan_pajak", "Harga belum termasuk PPN 11%") or "").strip())
     penandatangan = esc(str(payload.get("nama_penandatangan", "Yohanes Susanto") or "Yohanes Susanto"))
     tampilkan_ttd = bool(payload.get("tampilkan_ttd", True))
+    show_item_number = bool(payload.get("show_item_number", True))
+    show_no_cs = bool(payload.get("show_no_cs", True))
+    show_type_of_work = bool(payload.get("show_type_of_work", True))
+
+    total_cols = 6 + int(show_item_number) + int(show_no_cs) + int(show_type_of_work)
+
+    header_cells = ["<th style='border:1px solid #000;padding:6px 4px;text-align:center;width:28px;'>NO.</th>"]
+    if show_item_number:
+        header_cells.append("<th style='border:1px solid #000;padding:6px 4px;text-align:center;width:100px;'>Item Number</th>")
+    if show_no_cs:
+        header_cells.append("<th style='border:1px solid #000;padding:6px 4px;text-align:center;width:76px;'>NO CS</th>")
+    header_cells.append("<th style='border:1px solid #000;padding:6px 6px;text-align:center;'>Part Name</th>")
+    if show_type_of_work:
+        header_cells.append("<th style='border:1px solid #000;padding:6px 4px;text-align:center;width:82px;'>Type of Work</th>")
+    header_cells.extend(
+        [
+            "<th colspan='2' style='border:1px solid #000;padding:6px 4px;text-align:center;width:80px;'>QTY</th>",
+            "<th style='border:1px solid #000;padding:6px 6px;text-align:center;width:78px;'>Prices</th>",
+            "<th style='border:1px solid #000;padding:6px 6px;text-align:center;width:86px;'>Amount Price</th>",
+        ]
+    )
+    header_html = "".join(header_cells)
 
     items = payload.get("items") or []
     rows_html = []
@@ -794,25 +819,44 @@ def _build_quotation_preview_html(payload: dict) -> str:
         price_v = float(it.get("harga_satuan", 0.0) or 0.0)
         amt_v = round(qty_v * price_v, 2)
         grand_total += amt_v
-        rows_html.append(
-            "<tr>"
+        row_cells = [
             f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{idx}</td>"
-            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('item_number', '')))}</td>"
-            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('no_cs', '')))}</td>"
+        ]
+        if show_item_number:
+            row_cells.append(
+                f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('item_number', '')))}</td>"
+            )
+        if show_no_cs:
+            row_cells.append(
+                f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('no_cs', '')))}</td>"
+            )
+        row_cells.append(
             f"<td style='border:1px solid #000;padding:5px 6px;text-align:left;font-weight:bold;'>{esc(str(it.get('part_name', '')))}</td>"
-            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('type_of_work', '')))}</td>"
-            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:34px;'>{qty_v:,}</td>"
-            f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:46px;'>{esc(str(it.get('satuan', 'UNIT') or 'UNIT'))}</td>"
-            f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{price_v:,.0f}</td>"
-            f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{amt_v:,.0f}</td>"
-            "</tr>"
         )
+        if show_type_of_work:
+            row_cells.append(
+                f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;'>{esc(str(it.get('type_of_work', '')))}</td>"
+            )
+        row_cells.extend(
+            [
+                f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:34px;'>{qty_v:,}</td>",
+                f"<td style='border:1px solid #000;padding:5px 4px;text-align:center;font-weight:bold;width:46px;'>{esc(str(it.get('satuan', 'UNIT') or 'UNIT'))}</td>",
+                f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{price_v:,.0f}</td>",
+                f"<td style='border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;'>{amt_v:,.0f}</td>",
+            ]
+        )
+        rows_html.append("<tr>" + "".join(row_cells) + "</tr>")
 
     if not rows_html:
         rows_html.append(
-            "<tr><td colspan='9' style='border:1px solid #000;padding:8px;text-align:center;color:#666;'>"
+            f"<tr><td colspan='{total_cols}' style='border:1px solid #000;padding:8px;text-align:center;color:#666;'>"
             "(Belum ada item Part Name)</td></tr>"
         )
+
+    empty_total_cells = "".join(
+        "<td style='border:1px solid #000;padding:5px 4px;'>&nbsp;</td>"
+        for _ in range(total_cols - 2)
+    )
 
     kepada_block = ""
     if pic_klien:
@@ -884,26 +928,13 @@ def _build_quotation_preview_html(payload: dict) -> str:
         <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:34px;">
           <thead>
             <tr>
-              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:28px;">NO.</th>
-              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:100px;">Item Number</th>
-              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:76px;">NO CS</th>
-              <th style="border:1px solid #000;padding:6px 6px;text-align:center;">Part Name</th>
-              <th style="border:1px solid #000;padding:6px 4px;text-align:center;width:82px;">Type of Work</th>
-              <th colspan="2" style="border:1px solid #000;padding:6px 4px;text-align:center;width:80px;">QTY</th>
-              <th style="border:1px solid #000;padding:6px 6px;text-align:center;width:78px;">Prices</th>
-              <th style="border:1px solid #000;padding:6px 6px;text-align:center;width:86px;">Amount Price</th>
+              {header_html}
             </tr>
           </thead>
           <tbody>
             {"".join(rows_html)}
             <tr>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
-              <td style="border:1px solid #000;padding:5px 4px;">&nbsp;</td>
+              {empty_total_cells}
               <td style="border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;">TOTAL :</td>
               <td style="border:1px solid #000;padding:5px 6px;text-align:right;font-weight:bold;">{grand_total:,.0f}</td>
             </tr>
@@ -965,14 +996,38 @@ def _open_quotation_preview_dialog(payload: dict):
     dlg.open()
 
 
-def _create_quotation_items_editor(initial_items: Optional[list[dict]] = None, on_change=None) -> dict:
+def _create_quotation_items_editor(
+    initial_items: Optional[list[dict]] = None,
+    on_change=None,
+    show_item_number: bool = True,
+    show_no_cs: bool = True,
+    show_type_of_work: bool = True,
+) -> dict:
     """Editor multi-item khusus Penawaran Harga PT. MANNA (area kolom Part Name bisa ditambah banyak baris)."""
     rows_state: list[dict] = []
+    vis_state = {
+        "item_number": bool(show_item_number),
+        "no_cs": bool(show_no_cs),
+        "type_of_work": bool(show_type_of_work),
+    }
     container = ui.column().classes("w-full gap-2")
 
     def notify_change():
         if on_change:
             on_change()
+
+    def _apply_vis_to_row(r: dict):
+        r["item_number"].set_visibility(vis_state["item_number"])
+        r["no_cs"].set_visibility(vis_state["no_cs"])
+        r["type_of_work"].set_visibility(vis_state["type_of_work"])
+
+    def set_visibility(item_num: bool, no_cs: bool, type_of_work: bool):
+        vis_state["item_number"] = bool(item_num)
+        vis_state["no_cs"] = bool(no_cs)
+        vis_state["type_of_work"] = bool(type_of_work)
+        for r in rows_state:
+            _apply_vis_to_row(r)
+        notify_change()
 
     def get_items() -> list[dict]:
         result: list[dict] = []
@@ -1071,6 +1126,7 @@ def _create_quotation_items_editor(initial_items: Optional[list[dict]] = None, o
                         "harga": harga_in,
                     }
                     rows_state.append(entry)
+                    _apply_vis_to_row(entry)
 
                     def remove_this(e=entry):
                         if len(rows_state) <= 1:
@@ -1101,7 +1157,12 @@ def _create_quotation_items_editor(initial_items: Optional[list[dict]] = None, o
     ).classes("mt-2")
 
     set_items(initial_items or [{}])
-    return {"get_items": get_items, "set_items": set_items, "add_row": add_row}
+    return {
+        "get_items": get_items,
+        "set_items": set_items,
+        "add_row": add_row,
+        "set_visibility": set_visibility,
+    }
 
 
 def tampil_modul_pajak(user: dict, refresh_fn):
@@ -1164,6 +1225,13 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                 ui.label("Daftar Part / Item Penawaran (Klik '+ Tambah Part / Item' untuk menambah banyak item)").classes(
                     "font-bold text-sm text-slate-800 mb-1"
                 )
+                with ui.row().classes("w-full gap-4 items-center flex-wrap bg-slate-50 border border-slate-200 rounded px-3 py-1.5 mb-2"):
+                    ui.label("Tampilkan / Sembunyikan Kolom Opsional (Form, Preview & PDF):").classes(
+                        "text-xs font-semibold text-slate-600"
+                    )
+                    cb_show_item_num = ui.checkbox("Item Number", value=True).props("dense")
+                    cb_show_no_cs = ui.checkbox("NO CS", value=True).props("dense")
+                    cb_show_work = ui.checkbox("Type of Work", value=True).props("dense")
 
                 preview_lbl = ui.label("TOTAL Penawaran: Rp 0 | Estimasi Netto (+PPN -PPh23): Rp 0").classes(
                     "text-sm font-semibold text-blue-700 mt-2"
@@ -1191,6 +1259,16 @@ def tampil_modul_pajak(user: dict, refresh_fn):
 
                 sq_items_editor = _create_quotation_items_editor(on_change=update_sq_summary)
                 sq_items_editor_ref["ed"] = sq_items_editor
+
+                def _sync_create_col_vis():
+                    sq_items_editor["set_visibility"](
+                        bool(cb_show_item_num.value),
+                        bool(cb_show_no_cs.value),
+                        bool(cb_show_work.value),
+                    )
+
+                for _cb in (cb_show_item_num, cb_show_no_cs, cb_show_work):
+                    _cb.on_value_change(lambda _: _sync_create_col_vis())
 
                 with ui.row().classes("w-full gap-2 mt-3 flex-wrap items-center"):
                     ppn = ui.number("PPN Catatan Internal (%)", value=11.0, min=0, max=100).classes("w-44").props("outlined dense")
@@ -1250,6 +1328,9 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                         "catatan_pajak": (catatan_pajak_sq.value or "").strip(),
                         "nama_penandatangan": (ttd_nama_sq.value or "Yohanes Susanto").strip(),
                         "tampilkan_ttd": bool(tampilkan_ttd_sq.value),
+                        "show_item_number": bool(cb_show_item_num.value),
+                        "show_no_cs": bool(cb_show_no_cs.value),
+                        "show_type_of_work": bool(cb_show_work.value),
                     }
 
                 def preview_draft_sq():
@@ -1346,7 +1427,30 @@ def tampil_modul_pajak(user: dict, refresh_fn):
 
                                             ui.separator().classes("my-3")
                                             ui.label("Daftar Part / Item Penawaran").classes("font-bold text-sm mb-1")
-                                            e_items_ed = _create_quotation_items_editor(initial_items=pl["items"])
+                                            with ui.row().classes("w-full gap-4 items-center flex-wrap bg-slate-50 border border-slate-200 rounded px-3 py-1.5 mb-2"):
+                                                ui.label("Tampilkan / Sembunyikan Kolom Opsional (Form, Preview & PDF):").classes(
+                                                    "text-xs font-semibold text-slate-600"
+                                                )
+                                                e_show_item_num = ui.checkbox("Item Number", value=pl.get("show_item_number", True)).props("dense")
+                                                e_show_no_cs = ui.checkbox("NO CS", value=pl.get("show_no_cs", True)).props("dense")
+                                                e_show_work = ui.checkbox("Type of Work", value=pl.get("show_type_of_work", True)).props("dense")
+
+                                            e_items_ed = _create_quotation_items_editor(
+                                                initial_items=pl["items"],
+                                                show_item_number=bool(pl.get("show_item_number", True)),
+                                                show_no_cs=bool(pl.get("show_no_cs", True)),
+                                                show_type_of_work=bool(pl.get("show_type_of_work", True)),
+                                            )
+
+                                            def _sync_edit_col_vis():
+                                                e_items_ed["set_visibility"](
+                                                    bool(e_show_item_num.value),
+                                                    bool(e_show_no_cs.value),
+                                                    bool(e_show_work.value),
+                                                )
+
+                                            for _ecb in (e_show_item_num, e_show_no_cs, e_show_work):
+                                                _ecb.on_value_change(lambda _: _sync_edit_col_vis())
 
                                             with ui.row().classes("w-full gap-2 mt-3 flex-wrap"):
                                                 e_ppn = ui.number("PPN (%)", value=pl["ppn_persen"], min=0, max=100).classes("w-36").props("outlined dense")
@@ -1377,6 +1481,9 @@ def tampil_modul_pajak(user: dict, refresh_fn):
                                                     "catatan_pajak": (e_pajak_txt.value or "").strip(),
                                                     "nama_penandatangan": (e_ttd_nama.value or "Yohanes Susanto").strip(),
                                                     "tampilkan_ttd": bool(e_ttd_on.value),
+                                                    "show_item_number": bool(e_show_item_num.value),
+                                                    "show_no_cs": bool(e_show_no_cs.value),
+                                                    "show_type_of_work": bool(e_show_work.value),
                                                 }
 
                                             def do_save_edit():
@@ -2120,14 +2227,14 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             t_nama, t_alamat = _resolve_sj_tujuan(s_in)
                             updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
                             if updated_jo:
-                                pdf_bytes = pdf_gen.generate_surat_jalan_preprinted_pdf(
+                                xlsx_bytes = services.export_surat_jalan_form_excel(
                                     updated_jo,
                                     int(q_in.value),
                                     no_pol=np_in.value or "",
                                     tujuan_nama=t_nama,
                                     tujuan_alamat=t_alamat,
                                 )
-                                ui.download(pdf_bytes, _download_filename("SJ_FORM", updated_jo.no_po))
+                                ui.download(xlsx_bytes, _download_filename("SJ_FORM", updated_jo.no_po, ext="xlsx"))
                                 ui.notify(msg, type="positive")
                                 refresh_fn("surat_jalan_invoice")
                             else:
@@ -2150,30 +2257,30 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             else:
                                 ui.notify(msg, type="negative")
 
-                        ui.button("Surat Jalan (Form Jadi)", icon="print", on_click=cetak_sj_form).props("size=sm color=amber")
+                        ui.button("Surat Jalan (Excel)", icon="table_view", on_click=cetak_sj_form).props("size=sm color=amber")
                         ui.button("SJ Kop", icon="picture_as_pdf", on_click=cetak_sj_kop).props("size=sm flat color=amber")
 
                     ppn_inv_cb = ui.checkbox("PPN 11%", value=False).props("dense")
 
                     def cetak_inv_form(item=jo, cb=ppn_inv_cb):
-                        pdf_bytes = pdf_gen.generate_invoice_preprinted_pdf(
+                        xlsx_bytes = services.export_invoice_form_excel(
                             item,
                             ppn_persen=11.0 if cb.value else 0.0,
                         )
-                        ui.download(pdf_bytes, _download_filename("INV_FORM", item.no_po))
+                        ui.download(xlsx_bytes, _download_filename("INV_FORM", item.no_po, ext="xlsx"))
 
                     def cetak_inv_kop(item=jo):
                         pdf_bytes = pdf_gen.generate_dokumen_pdf(item, "INVOICE")
                         ui.download(pdf_bytes, _download_filename("INV_KOP", item.no_po))
 
-                    ui.button("Invoice (Form Jadi)", icon="print", on_click=cetak_inv_form).props("size=sm color=green")
+                    ui.button("Invoice (Excel)", icon="table_view", on_click=cetak_inv_form).props("size=sm color=green")
                     ui.button("Inv Kop", icon="picture_as_pdf", on_click=cetak_inv_kop).props("size=sm flat color=green")
 
 
 # --- 4C. MODUL PO SUPPLIER (STAF 1 & OWNER) ---
 def tampil_modul_po_supplier(user: dict, refresh_fn):
     ui.label("Modul Purchase Order (PO) ke Supplier (Staf 1)").classes("text-xl font-bold")
-    ui.label("Buat PO pembelian material/jasa kepada supplier, cetak PDF PO Supplier, dan pantau pembayaran & pengiriman.").classes("text-xs text-gray-500 mb-4")
+    ui.label("Buat PO pembelian material/jasa kepada supplier, export Form Jadi (Excel .xlsx) / PDF Kop, dan pantau pembayaran & pengiriman.").classes("text-xs text-gray-500 mb-4")
 
     with Session(models.engine) as session:
         sup_orders = session.exec(select(PurchaseOrderSupplier).order_by(PurchaseOrderSupplier.id.desc())).all()
@@ -2310,24 +2417,24 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
 
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         def cetak_po_sup_form(item=s):
-                            pdf_bytes = pdf_gen.generate_po_supplier_preprinted_pdf(item)
-                            ui.download(pdf_bytes, _download_filename("PO_SUP_FORM", item.no_po_supplier))
+                            xlsx_bytes = services.export_po_supplier_form_excel(item)
+                            ui.download(xlsx_bytes, _download_filename("PO_SUP_FORM", item.no_po_supplier, ext="xlsx"))
 
                         def cetak_po_sup_pdf(item=s):
                             pdf_bytes = pdf_gen.generate_po_supplier_pdf(item)
                             ui.download(pdf_bytes, _download_filename("PO_SUP_KOP", item.no_po_supplier))
 
                         def cetak_sj_sup_form(item=s):
-                            pdf_bytes = pdf_gen.generate_surat_jalan_po_supplier_pdf(item, preprinted=True)
-                            ui.download(pdf_bytes, _download_filename("SJ_SUP_FORM", item.no_po_supplier))
+                            xlsx_bytes = services.export_surat_jalan_po_supplier_excel(item)
+                            ui.download(xlsx_bytes, _download_filename("SJ_SUP_FORM", item.no_po_supplier, ext="xlsx"))
 
                         def cetak_sj_sup_kop(item=s):
                             pdf_bytes = pdf_gen.generate_surat_jalan_po_supplier_pdf(item, preprinted=False)
                             ui.download(pdf_bytes, _download_filename("SJ_SUP_KOP", item.no_po_supplier))
 
-                        ui.button("Cetak Form Jadi", icon="print", on_click=cetak_po_sup_form).props("size=sm color=primary")
+                        ui.button("Form Jadi (Excel)", icon="table_view", on_click=cetak_po_sup_form).props("size=sm color=primary")
                         ui.button("PDF Kop", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm flat color=primary")
-                        ui.button("SJ Form", icon="local_shipping", on_click=cetak_sj_sup_form).props("size=sm color=amber")
+                        ui.button("SJ Form (Excel)", icon="local_shipping", on_click=cetak_sj_sup_form).props("size=sm color=amber")
                         ui.button("SJ Kop", icon="picture_as_pdf", on_click=cetak_sj_sup_kop).props("size=sm flat color=amber")
 
                         def buka_edit_sup(item=s):
@@ -2576,10 +2683,10 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Bayar", icon="payments", color="teal", on_click=bayar_cepat_sup).props("size=xs")
                         ui.button(
-                            "Form Jadi",
-                            icon="print",
+                            "Form Excel",
+                            icon="table_view",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_po_supplier_preprinted_pdf(it), _download_filename("PO_SUP_FORM", it.no_po_supplier)
+                                services.export_po_supplier_form_excel(it), _download_filename("PO_SUP_FORM", it.no_po_supplier, ext="xlsx")
                             ),
                         ).props("size=xs color=primary")
                         ui.button(
@@ -2678,10 +2785,10 @@ def tampil_modul_rekap_piutang(user: dict, refresh_fn):
 
                         ui.button("Catat Bayar", icon="payments", color="teal", on_click=bayar_cepat_cust).props("size=xs")
                         ui.button(
-                            "Inv Form Jadi",
-                            icon="print",
+                            "Inv Excel",
+                            icon="table_view",
                             on_click=lambda it=d["obj"]: ui.download(
-                                pdf_gen.generate_invoice_preprinted_pdf(it), _download_filename("INV_FORM", it.no_po)
+                                services.export_invoice_form_excel(it), _download_filename("INV_FORM", it.no_po, ext="xlsx")
                             ),
                         ).props("size=xs color=green")
                         ui.button(
