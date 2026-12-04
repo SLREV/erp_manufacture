@@ -222,6 +222,7 @@ class Supplier(SQLModel, table=True):
 class SalesQuotation(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     no_penawaran: str = Field(unique=True, index=True)
+    no_pr: str = ""
     tanggal: date = Field(default_factory=date.today)
     kota: str = "Bekasi"
     nama_klien: str
@@ -229,7 +230,7 @@ class SalesQuotation(SQLModel, table=True):
     pic_klien: str = ""
     departemen_klien: str = ""
     deskripsi_jasa: str
-    items_json: str = "[]"  # JSON: [{item_number, no_cs, part_name, type_of_work, qty, satuan, harga_satuan, subtotal}]
+    items_json: str = "[]"  # JSON: [{item_number, no_cs, drawing_no, part_name, material, type_of_work, qty, satuan, harga_satuan, subtotal}]
     qty: int
     harga_satuan: float
     ppn_persen: float = 11.0
@@ -243,6 +244,8 @@ class SalesQuotation(SQLModel, table=True):
     tampilkan_ttd: bool = True
     show_item_number: bool = True
     show_no_cs: bool = True
+    show_drawing_no: bool = True
+    show_material: bool = True
     show_type_of_work: bool = True
     status: str = "Open"  # 'Open', 'Converted to PO', 'Canceled'
 
@@ -365,6 +368,7 @@ def _migrate_schema(target_engine) -> None:
             ("alamat_supplier", "TEXT DEFAULT ''"),
         ],
         "salesquotation": [
+            ("no_pr", "VARCHAR DEFAULT ''"),
             ("kota", "VARCHAR DEFAULT 'Bekasi'"),
             ("alamat_klien", "TEXT DEFAULT ''"),
             ("pic_klien", "VARCHAR DEFAULT ''"),
@@ -378,6 +382,8 @@ def _migrate_schema(target_engine) -> None:
             ("tampilkan_ttd", "BOOLEAN DEFAULT 1"),
             ("show_item_number", "BOOLEAN DEFAULT 1"),
             ("show_no_cs", "BOOLEAN DEFAULT 1"),
+            ("show_drawing_no", "BOOLEAN DEFAULT 1"),
+            ("show_material", "BOOLEAN DEFAULT 1"),
             ("show_type_of_work", "BOOLEAN DEFAULT 1"),
         ],
     }

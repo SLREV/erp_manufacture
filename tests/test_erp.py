@@ -1328,6 +1328,8 @@ def test_master_supplier_crud_po_and_surat_jalan(erp_env):
 
 
 def test_penawaran_hide_unhide_optional_columns(erp_env):
+    from io import BytesIO
+    import openpyxl
     import main as erp_main
 
     staf2 = services.login_user("staf 2", "123")
@@ -1335,17 +1337,22 @@ def test_penawaran_hide_unhide_optional_columns(erp_env):
         staf2,
         {
             "no_penawaran": "Ph-MANNA/0555 - XII/2026",
+            "no_pr": "PR-2026/0098",
             "tanggal": "2026-12-03",
             "nama_klien": "PT Klien Tanpa Kode",
             "alamat_klien": "Bekasi",
             "show_item_number": False,
             "show_no_cs": False,
+            "show_drawing_no": False,
+            "show_material": False,
             "show_type_of_work": False,
             "items": [
                 {
                     "item_number": "IGNORED-ITEM",
                     "no_cs": "IGNORED-CS",
+                    "drawing_no": "IGNORED-DWG",
                     "part_name": "JIG WELDING FRAME",
+                    "material": "IGNORED-MAT",
                     "type_of_work": "IGNORED-WORK",
                     "qty": 2,
                     "satuan": "UNIT",
@@ -1355,41 +1362,70 @@ def test_penawaran_hide_unhide_optional_columns(erp_env):
         },
     )
     assert sq is not None, msg
+    assert sq.no_pr == "PR-2026/0098"
     assert sq.show_item_number is False
     assert sq.show_no_cs is False
+    assert sq.show_drawing_no is False
+    assert sq.show_material is False
     assert sq.show_type_of_work is False
 
-    # Preview HTML hides all 3 optional columns
+    # Preview HTML shows NO PR below NO: and hides all 5 optional columns
     html_hidden = erp_main._build_quotation_preview_html(erp_main._sq_to_payload(sq))
+    assert "NO: Ph-MANNA/0555 - XII/2026" in html_hidden
+    assert "NO PR: PR-2026/0098" in html_hidden
     assert "Part Name" in html_hidden
     assert "JIG WELDING FRAME" in html_hidden
     assert ">Item Number<" not in html_hidden
     assert ">NO CS<" not in html_hidden
+    assert ">Drawing No<" not in html_hidden
+    assert ">Material<" not in html_hidden
     assert ">Type of Work<" not in html_hidden
     assert "IGNORED-ITEM" not in html_hidden
     assert "IGNORED-CS" not in html_hidden
+    assert "IGNORED-DWG" not in html_hidden
+    assert "IGNORED-MAT" not in html_hidden
     assert "IGNORED-WORK" not in html_hidden
 
-    # PDF generation with all 3 optional columns hidden succeeds cleanly
+    # PDF & Excel export with all 5 optional columns hidden succeed cleanly
     pdf_hidden = pdf_gen.generate_penawaran_pdf(sq)
     assert pdf_hidden.startswith(b"%PDF-") and len(pdf_hidden) > 50_000
 
-    # Unhide only Type of Work & Item Number via update_penawaran
+    xls_hidden = services.export_penawaran_excel(sq)
+    assert xls_hidden[:2] == b"PK"
+    wb_h = openpyxl.load_workbook(BytesIO(xls_hidden), data_only=False)
+    ws_h = wb_h.active
+    assert str(ws_h.page_setup.paperSize) == str(ws_h.PAPERSIZE_A4)
+    vals_h = [str(c.value) for row in ws_h.iter_rows() for c in row if c.value is not None]
+    assert any("NO PR: PR-2026/0098" in v for v in vals_h)
+    assert "Part Name" in vals_h
+    assert "Drawing No" not in vals_h
+    assert "Material" not in vals_h
+    assert "Item Number" not in vals_h
+    assert "NO CS" not in vals_h
+    assert "Type of Work" not in vals_h
+    assert any(v.startswith("=SUM(") for v in vals_h)
+
+    # Unhide Drawing No, Material, Item Number, and Type of Work (keep NO CS hidden) via update_penawaran
     sq_upd, msg_u = services.update_penawaran(
         staf2,
         sq.id,
         {
             "no_penawaran": "Ph-MANNA/0555 - XII/2026",
+            "no_pr": "PR-2026/0099-REV",
             "tanggal": "2026-12-03",
             "nama_klien": "PT Klien Tanpa Kode",
             "show_item_number": True,
             "show_no_cs": False,
+            "show_drawing_no": True,
+            "show_material": True,
             "show_type_of_work": True,
             "items": [
                 {
                     "item_number": "ITM-01",
                     "no_cs": "CS-HIDDEN",
+                    "drawing_no": "DWG-7788-A",
                     "part_name": "JIG WELDING FRAME",
+                    "material": "SUS304",
                     "type_of_work": "FABRICATION",
                     "qty": 2,
                     "satuan": "UNIT",
@@ -1399,13 +1435,21 @@ def test_penawaran_hide_unhide_optional_columns(erp_env):
         },
     )
     assert sq_upd is not None, msg_u
+    assert sq_upd.no_pr == "PR-2026/0099-REV"
     assert sq_upd.show_item_number is True
     assert sq_upd.show_no_cs is False
+    assert sq_upd.show_drawing_no is True
+    assert sq_upd.show_material is True
     assert sq_upd.show_type_of_work is True
 
     html_partial = erp_main._build_quotation_preview_html(erp_main._sq_to_payload(sq_upd))
+    assert "NO PR: PR-2026/0099-REV" in html_partial
     assert ">Item Number<" in html_partial
     assert "ITM-01" in html_partial
+    assert ">Drawing No<" in html_partial
+    assert "DWG-7788-A" in html_partial
+    assert ">Material<" in html_partial
+    assert "SUS304" in html_partial
     assert ">Type of Work<" in html_partial
     assert "FABRICATION" in html_partial
     assert ">NO CS<" not in html_partial
@@ -1413,6 +1457,23 @@ def test_penawaran_hide_unhide_optional_columns(erp_env):
 
     pdf_partial = pdf_gen.generate_penawaran_pdf(sq_upd)
     assert pdf_partial.startswith(b"%PDF-") and len(pdf_partial) > 50_000
+
+    # Excel export with 4 optional columns visible (incl. Drawing No & Material)
+    xls_partial = services.export_penawaran_excel(sq_upd)
+    assert xls_partial[:2] == b"PK"
+    wb_p = openpyxl.load_workbook(BytesIO(xls_partial), data_only=False)
+    ws_p = wb_p.active
+    vals_p = [str(c.value) for row in ws_p.iter_rows() for c in row if c.value is not None]
+    assert any("NO PR: PR-2026/0099-REV" in v for v in vals_p)
+    assert "Item Number" in vals_p
+    assert "Drawing No" in vals_p
+    assert "DWG-7788-A" in vals_p
+    assert "Material" in vals_p
+    assert "SUS304" in vals_p
+    assert "Type of Work" in vals_p
+    assert "NO CS" not in vals_p
+    assert "CS-HIDDEN" not in vals_p
+    assert any(v.startswith("=SUM(") for v in vals_p)
 
 
 def test_preprinted_form_jadi_excel_exports(erp_env):
