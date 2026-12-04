@@ -24,6 +24,7 @@ from models import (
     PajakPPh21,
     PurchaseOrderSupplier,
     SalesQuotation,
+    Supplier,
     TransaksiKas,
     User,
     VALID_KAS_JENIS,
@@ -387,6 +388,100 @@ def hapus_customer(user: dict, customer_id: int) -> tuple[bool, str]:
         session.delete(cust)
         session.commit()
         return True, f"Klien '{cust.nama_perusahaan}' berhasil dihapus."
+
+
+# --- MASTER SUPPLIER ---
+def daftar_supplier() -> list[Supplier]:
+    with Session(models.engine) as session:
+        return list(session.exec(select(Supplier).order_by(Supplier.nama_supplier)).all())
+
+
+def cari_supplier(nama_supplier: str) -> Optional[Supplier]:
+    clean = (nama_supplier or "").strip()
+    if not clean:
+        return None
+    with Session(models.engine) as session:
+        return session.exec(select(Supplier).where(Supplier.nama_supplier == clean)).first()
+
+
+def cari_alamat_supplier(nama_supplier: str) -> str:
+    """Ambil alamat supplier dari Master Supplier bila terdaftar."""
+    sup = cari_supplier(nama_supplier)
+    return (sup.alamat or "").strip() if sup else ""
+
+
+def buat_supplier(user: dict, data: dict) -> tuple[Optional[Supplier], str]:
+    if not _has_role(user, ("owner", "sales", "pajak")):
+        return None, "Akses ditolak: Anda tidak memiliki hak menambah Master Supplier."
+
+    kode = str(data.get("kode_supplier", "")).strip()
+    nama = str(data.get("nama_supplier", "")).strip()
+    if not kode or not nama:
+        return None, "Kode Supplier dan Nama Supplier wajib diisi."
+
+    with Session(models.engine) as session:
+        if session.exec(select(Supplier).where(Supplier.kode_supplier == kode)).first():
+            return None, f"Kode Supplier '{kode}' sudah terdaftar."
+
+        sup = Supplier(
+            kode_supplier=kode,
+            nama_supplier=nama,
+            pic=str(data.get("pic", "")).strip(),
+            npwp=str(data.get("npwp", "")).strip(),
+            telepon=str(data.get("telepon", "")).strip(),
+            alamat=str(data.get("alamat", "")).strip(),
+        )
+        session.add(sup)
+        catat_log(session, user, f"Menambah Master Supplier {sup.kode_supplier} - {sup.nama_supplier}")
+        try:
+            session.commit()
+            session.refresh(sup)
+            return sup, f"Supplier '{sup.nama_supplier}' berhasil disimpan."
+        except IntegrityError:
+            session.rollback()
+            return None, f"Kode Supplier '{kode}' sudah terdaftar."
+
+
+def edit_supplier(user: dict, supplier_id: int, data: dict) -> tuple[Optional[Supplier], str]:
+    if not _has_role(user, ("owner", "sales", "pajak")):
+        return None, "Akses ditolak: Anda tidak memiliki hak mengubah Master Supplier."
+
+    kode = str(data.get("kode_supplier", "")).strip()
+    nama = str(data.get("nama_supplier", "")).strip()
+    if not kode or not nama:
+        return None, "Kode Supplier dan Nama Supplier wajib diisi."
+
+    with Session(models.engine) as session:
+        sup = session.get(Supplier, supplier_id)
+        if not sup:
+            return None, "Data supplier tidak ditemukan."
+        if kode != sup.kode_supplier:
+            if session.exec(select(Supplier).where(Supplier.kode_supplier == kode)).first():
+                return None, f"Kode Supplier '{kode}' sudah terdaftar."
+
+        sup.kode_supplier = kode
+        sup.nama_supplier = nama
+        sup.pic = str(data.get("pic", "")).strip()
+        sup.npwp = str(data.get("npwp", "")).strip()
+        sup.telepon = str(data.get("telepon", "")).strip()
+        sup.alamat = str(data.get("alamat", "")).strip()
+        catat_log(session, user, f"Memperbarui Master Supplier {sup.kode_supplier} - {sup.nama_supplier}")
+        session.commit()
+        session.refresh(sup)
+        return sup, f"Data supplier '{sup.nama_supplier}' berhasil diperbarui."
+
+
+def hapus_supplier(user: dict, supplier_id: int) -> tuple[bool, str]:
+    if not _has_role(user, ("owner",)):
+        return False, "Hanya Owner yang dapat menghapus Master Supplier."
+    with Session(models.engine) as session:
+        sup = session.get(Supplier, supplier_id)
+        if not sup:
+            return False, "Data supplier tidak ditemukan."
+        catat_log(session, user, f"OWNER menghapus Master Supplier {sup.kode_supplier} - {sup.nama_supplier}")
+        session.delete(sup)
+        session.commit()
+        return True, f"Supplier '{sup.nama_supplier}' berhasil dihapus."
 
 
 # --- STAF 2: PENAWARAN & PAJAK ---
@@ -1443,6 +1538,7 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
         return None, f"Pembayaran awal (Rp {dibayar:,.0f}) melebihi Total Nilai PO Supplier (Rp {total_nilai:,.0f})."
 
     kontak = str(data.get("kontak_supplier", "")).strip()
+    alamat_sup = str(data.get("alamat_supplier", "")).strip() or cari_alamat_supplier(nama_supplier)
     ref_po_cust = str(data.get("referensi_po_customer", "")).strip()
     status_bayar = hitung_status_bayar_supplier(total_nilai, dibayar)
 
@@ -1458,6 +1554,7 @@ def buat_po_supplier(user: dict, data: dict) -> tuple[Optional[PurchaseOrderSupp
             jatuh_tempo=jatuh_tempo,
             nama_supplier=nama_supplier,
             kontak_supplier=kontak,
+            alamat_supplier=alamat_sup,
             referensi_po_customer=ref_po_cust,
             deskripsi_barang=summary["deskripsi"],
             spesifikasi_produk=summary["spesifikasi"],
@@ -1557,6 +1654,10 @@ def edit_po_supplier(user: dict, sup_po_id: int, data: dict) -> tuple[Optional[P
         po_sup.jatuh_tempo = jatuh_tempo
         po_sup.nama_supplier = nama_supplier
         po_sup.kontak_supplier = str(data.get("kontak_supplier", "")).strip()
+        if "alamat_supplier" in data:
+            po_sup.alamat_supplier = str(data.get("alamat_supplier", "")).strip() or cari_alamat_supplier(nama_supplier)
+        elif not po_sup.alamat_supplier:
+            po_sup.alamat_supplier = cari_alamat_supplier(nama_supplier)
         po_sup.referensi_po_customer = str(data.get("referensi_po_customer", "")).strip()
         po_sup.deskripsi_barang = summary["deskripsi"]
         po_sup.spesifikasi_produk = summary["spesifikasi"]

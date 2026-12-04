@@ -28,7 +28,8 @@ Master Klien ──▶ Penawaran Harga (PPN & PPh 23) ──▶ Copy-To PO Masuk
 ## Fitur Utama
 
 - **Dashboard Utama**: Ringkasan PO aktif, PO selesai kirim, peringatan deadline terlewati, serta ringkasan omzet/pembayaran/laba kotor sesuai hak akses role.
-- **Master Klien (`Customer`)**: Pengelolaan data perusahaan klien (kode klien, nama, NPWP, telepon, alamat) yang terintegrasi ke form Penawaran dan PO Masuk.
+- **Master Klien (`Customer`)**: Pengelolaan data perusahaan klien (kode klien, nama, NPWP, telepon, alamat) yang terintegrasi ke form Penawaran, PO Masuk, Surat Jalan, dan Invoice.
+- **Master Supplier (`Supplier`)**: Pengelolaan data supplier (kode supplier, nama supplier, PIC, telepon, NPWP, alamat lengkap) yang otomatis mengisi alamat supplier saat pembuatan **PO Supplier** dan pencetakan **Surat Jalan** (baik Form Jadi maupun PDF Kop).
 - **Penawaran & Pajak (`SalesQuotation` & `PajakPPh21`)**:
   - **Form Penawaran Harga Resmi PT. MANNA (Staf 2 & Owner)**: Mendukung **multi-item Part Name** (`+ Tambah Part / Item` dengan kolom `NO.`, `Item Number`, `NO CS`, `Part Name`, `Type of Work`, `QTY`, `Prices`, `Amount Price`), auto-isi alamat dari Master Klien, tujuan `Kepada` / `Departemen`, serta **Preview Penawaran A4** sebelum Export PDF dengan format identik surat resmi (**Kop Surat PT. MANNA merah-hijau**, stempel `MANNA CORP` & tanda tangan **Yohanes Susanto**, syarat penyerahan/pembayaran, dan footer alamat merah Taman Galaxi).
   - Edit & Hapus Penawaran, pembatalan penawaran berstatus `Open`, kalkulasi catatan internal **PPN (%) & PPh 23 (%)**, serta **SAP Copy-To** multi-item langsung ke Input PO Masuk.

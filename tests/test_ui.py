@@ -23,9 +23,19 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
 
     models.init_database(test_engine)
 
-    # Seed one customer, one quotation, one PO, and one PPh21 record
+    # Seed one customer, one supplier, one quotation, one PO, and one PPh21 record
     owner = services.login_user("owner", "123")
     services.buat_customer(owner, {"kode_klien": "CL-UI", "nama_perusahaan": "PT UI Test"})
+    services.buat_supplier(
+        owner,
+        {
+            "kode_supplier": "SUP-UI",
+            "nama_supplier": "CV Baja UI",
+            "pic": "Bp. Andi",
+            "telepon": "021-889900",
+            "alamat": "Jl. Industri Jababeka Blok A-1, Cikarang",
+        },
+    )
     services.buat_penawaran(
         owner,
         {
@@ -123,6 +133,10 @@ def test_ui_full_navigation_and_rbac(tmp_path, monkeypatch):
             # 4) Visit every module in drawer as owner
             user.find("Master Klien").click()
             await user.should_see("Master Business Partner (Data Klien)")
+
+            user.find("Master Supplier").click()
+            await user.should_see("Master Supplier (Data Alamat & Kontak Supplier)")
+            await user.should_see("CV Baja UI")
 
             user.find("Penawaran & Pajak").click()
             await user.should_see("Modul Administrasi Pajak & Penawaran")

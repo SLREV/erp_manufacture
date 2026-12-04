@@ -20,6 +20,7 @@ from models import (
     PajakPPh21,
     PurchaseOrderSupplier,
     SalesQuotation,
+    Supplier,
     User,
     VALID_KAS_JENIS,
     VALID_KAS_KATEGORI,
@@ -232,6 +233,7 @@ def main_app():
     page_permissions = {
         "dashboard": ("owner", "sales", "pajak", "ppic"),
         "master_klien": ("owner", "sales", "pajak"),
+        "master_supplier": ("owner", "sales", "pajak"),
         "pajak_penawaran": ("owner", "pajak"),
         "input_po_masuk": ("owner", "pajak"),
         "akuntansi_global": ("owner", "pajak"),
@@ -255,6 +257,8 @@ def main_app():
                 tampil_dashboard(role, user, render_page)
             elif page_name == "master_klien":
                 tampil_modul_klien(user, render_page)
+            elif page_name == "master_supplier":
+                tampil_modul_supplier(user, render_page)
             elif page_name == "pajak_penawaran":
                 tampil_modul_pajak(user, render_page)
             elif page_name == "input_po_masuk":
@@ -287,6 +291,11 @@ def main_app():
                 "Master Klien",
                 icon="business",
                 on_click=lambda: render_page("master_klien"),
+            ).props("flat align=left").classes("w-full")
+            ui.button(
+                "Master Supplier",
+                icon="store",
+                on_click=lambda: render_page("master_supplier"),
             ).props("flat align=left").classes("w-full")
         if role in ("owner", "pajak"):
             ui.button(
@@ -561,6 +570,134 @@ def tampil_modul_klien(user: dict, refresh_fn):
                     dlg.open()
 
                 ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_klien).props("size=xs flat")
+
+
+# --- 2B. MASTER SUPPLIER ---
+def tampil_modul_supplier(user: dict, refresh_fn):
+    ui.label("Master Supplier (Data Alamat & Kontak Supplier)").classes("text-xl font-bold")
+    ui.label(
+        "Simpan data alamat & kontak supplier di sini agar otomatis terisi saat membuat PO Supplier dan mencetak Surat Jalan."
+    ).classes("text-xs text-gray-500 mb-4")
+
+    with ui.expansion("Tambah Supplier Baru", icon="add_business", value=True).classes("w-full bg-white shadow mb-4"):
+        with ui.row().classes("w-full gap-2 flex-wrap"):
+            kode_in = ui.input("Kode Supplier (mis. SUP-001)").classes("w-48").props("outlined dense")
+            nama_in = ui.input("Nama Supplier").classes("w-72").props("outlined dense")
+            pic_in = ui.input("PIC / Kontak Person").classes("w-52").props("outlined dense")
+            telp_in = ui.input("Telepon / WA").classes("w-44").props("outlined dense")
+            npwp_in = ui.input("NPWP (Opsional)").classes("w-52").props("outlined dense")
+        alamat_in = ui.textarea("Alamat Lengkap Supplier").classes("w-full mt-2").props("outlined dense rows=2")
+
+        def simpan_supplier():
+            sup, msg = services.buat_supplier(
+                user,
+                {
+                    "kode_supplier": kode_in.value or "",
+                    "nama_supplier": nama_in.value or "",
+                    "pic": pic_in.value or "",
+                    "telepon": telp_in.value or "",
+                    "npwp": npwp_in.value or "",
+                    "alamat": alamat_in.value or "",
+                },
+            )
+            ui.notify(msg, type="positive" if sup else "negative")
+            if sup:
+                refresh_fn("master_supplier")
+
+        ui.button("Simpan Supplier", icon="save", on_click=simpan_supplier).classes("mt-3 bg-blue-600 text-white")
+
+    suppliers = services.daftar_supplier()
+    columns = [
+        {"name": "kode_supplier", "label": "Kode", "field": "kode_supplier", "sortable": True, "align": "left"},
+        {"name": "nama_supplier", "label": "Nama Supplier", "field": "nama_supplier", "sortable": True, "align": "left"},
+        {"name": "pic", "label": "PIC", "field": "pic", "align": "left"},
+        {"name": "telepon", "label": "Telepon", "field": "telepon", "align": "left"},
+        {"name": "npwp", "label": "NPWP", "field": "npwp", "align": "left"},
+        {"name": "alamat", "label": "Alamat", "field": "alamat", "align": "left"},
+    ]
+    rows = [
+        {
+            "id": s.id,
+            "kode_supplier": s.kode_supplier,
+            "nama_supplier": s.nama_supplier,
+            "pic": s.pic or "-",
+            "telepon": s.telepon or "-",
+            "npwp": s.npwp or "-",
+            "alamat": s.alamat or "-",
+        }
+        for s in suppliers
+    ]
+    search_s = ui.input("Cari Supplier / Alamat...").classes("w-72 mb-2").props("outlined dense clearable")
+    tbl_s = ui.table(columns=columns, rows=rows, row_key="id", pagination=10).classes("w-full")
+    search_s.bind_value_to(tbl_s, "filter")
+
+    if suppliers:
+        ui.label("Edit / Kelola Data Supplier").classes("font-bold mt-4 mb-2 text-sm text-gray-700")
+        for s in suppliers:
+            with ui.row().classes("w-full items-center justify-between bg-white border rounded px-3 py-2 mb-1 flex-wrap gap-2"):
+                with ui.column().classes("gap-0 min-w-0 flex-1"):
+                    ui.label(f"{s.kode_supplier} — {s.nama_supplier}").classes("text-sm font-semibold")
+                    sub_info = " | ".join(p for p in (s.pic, s.telepon, s.alamat) if p)
+                    if sub_info:
+                        ui.label(sub_info).classes("text-xs text-slate-500 break-words")
+                with ui.row().classes("gap-2 shrink-0"):
+
+                    def open_edit_sup(sup_item=s):
+                        with ui.dialog() as edlg, ui.card().classes("p-5 w-[560px] max-w-[95vw]"):
+                            ui.label(f"Edit Supplier — {sup_item.kode_supplier}").classes("font-bold text-base mb-2")
+                            with ui.row().classes("w-full gap-2 flex-wrap"):
+                                e_kode = ui.input("Kode Supplier", value=sup_item.kode_supplier).classes("w-40").props("outlined dense")
+                                e_nama = ui.input("Nama Supplier", value=sup_item.nama_supplier).classes("flex-1 min-w-[200px]").props("outlined dense")
+                            with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
+                                e_pic = ui.input("PIC / Kontak", value=sup_item.pic).classes("w-44").props("outlined dense")
+                                e_telp = ui.input("Telepon / WA", value=sup_item.telepon).classes("w-44").props("outlined dense")
+                                e_npwp = ui.input("NPWP", value=sup_item.npwp).classes("w-44").props("outlined dense")
+                            e_alamat = ui.textarea("Alamat Lengkap", value=sup_item.alamat).classes("w-full mt-2").props("outlined dense rows=2")
+
+                            def do_save_sup():
+                                upd, msg = services.edit_supplier(
+                                    user,
+                                    sup_item.id,
+                                    {
+                                        "kode_supplier": e_kode.value or "",
+                                        "nama_supplier": e_nama.value or "",
+                                        "pic": e_pic.value or "",
+                                        "telepon": e_telp.value or "",
+                                        "npwp": e_npwp.value or "",
+                                        "alamat": e_alamat.value or "",
+                                    },
+                                )
+                                ui.notify(msg, type="positive" if upd else "negative")
+                                if upd:
+                                    edlg.close()
+                                    refresh_fn("master_supplier")
+
+                            with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                ui.button("Batal", on_click=edlg.close).props("flat")
+                                ui.button("Simpan", icon="save", on_click=do_save_sup).props("color=primary")
+                        edlg.open()
+
+                    ui.button("Edit", icon="edit", on_click=open_edit_sup).props("size=xs outline color=primary")
+
+                    if user.get("role") == "owner":
+
+                        def confirm_del_sup(sup_item=s):
+                            with ui.dialog() as dlg, ui.card().classes("p-5 w-96"):
+                                ui.label(f"Hapus supplier '{sup_item.nama_supplier}'?").classes("font-bold")
+                                with ui.row().classes("w-full justify-end gap-2 mt-4"):
+                                    ui.button("Batal", on_click=dlg.close).props("flat")
+
+                                    def do_del():
+                                        ok, msg = services.hapus_supplier(user, sup_item.id)
+                                        ui.notify(msg, type="positive" if ok else "negative")
+                                        dlg.close()
+                                        if ok:
+                                            refresh_fn("master_supplier")
+
+                                    ui.button("Hapus", color="red", on_click=do_del)
+                            dlg.open()
+
+                        ui.button("Hapus", icon="delete", color="red", on_click=confirm_del_sup).props("size=xs flat")
 
 
 # --- 3. MODUL PAJAK & PENAWARAN ---
@@ -1859,6 +1996,9 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
     search_po.bind_value_to(tbl_po, "filter")
 
     ui.label("Aksi Surat Jalan, Invoice, Pembayaran & Preview Gambar Kerja").classes("font-bold mt-2 mb-2")
+    suppliers_sj = services.daftar_supplier()
+    sup_sj_map = {s.nama_supplier: s for s in suppliers_sj}
+    sup_sj_names = list(sup_sj_map.keys())
     if not orders:
         ui.label("Belum ada data PO Masuk. Silakan tunggu Staf 2 / Owner menginput PO Masuk.").classes("text-sm text-gray-500")
     for jo in orders:
@@ -1915,14 +2055,35 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             format="%.0f",
                         ).classes("w-24").props("outlined dense")
                         nopol_in = ui.input("No. Pol (opsional)").classes("w-32").props("outlined dense")
+                        sup_sel_in = (
+                            ui.select(
+                                options=sup_sj_names,
+                                label="Tujuan Supplier (opsional)",
+                                clearable=True,
+                            )
+                            .classes("w-52")
+                            .props("outlined dense")
+                            if sup_sj_names
+                            else None
+                        )
 
-                        def cetak_sj_form(item=jo, q_in=qty_kirim_in, np_in=nopol_in):
+                        def _resolve_sj_tujuan(sel=sup_sel_in):
+                            if sel and sel.value:
+                                s_obj = sup_sj_map.get(sel.value)
+                                if s_obj:
+                                    return s_obj.nama_supplier, s_obj.alamat
+                            return "", ""
+
+                        def cetak_sj_form(item=jo, q_in=qty_kirim_in, np_in=nopol_in, s_in=sup_sel_in):
+                            t_nama, t_alamat = _resolve_sj_tujuan(s_in)
                             updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
                             if updated_jo:
                                 pdf_bytes = pdf_gen.generate_surat_jalan_preprinted_pdf(
                                     updated_jo,
                                     int(q_in.value),
                                     no_pol=np_in.value or "",
+                                    tujuan_nama=t_nama,
+                                    tujuan_alamat=t_alamat,
                                 )
                                 ui.download(pdf_bytes, _download_filename("SJ_FORM", updated_jo.no_po))
                                 ui.notify(msg, type="positive")
@@ -1930,10 +2091,17 @@ def tampil_modul_surat_jalan_invoice(user: dict, refresh_fn):
                             else:
                                 ui.notify(msg, type="negative")
 
-                        def cetak_sj_kop(item=jo, q_in=qty_kirim_in):
+                        def cetak_sj_kop(item=jo, q_in=qty_kirim_in, s_in=sup_sel_in):
+                            t_nama, t_alamat = _resolve_sj_tujuan(s_in)
                             updated_jo, msg = services.proses_surat_jalan(user, item.id, q_in.value)
                             if updated_jo:
-                                pdf_bytes = pdf_gen.generate_dokumen_pdf(updated_jo, "SURAT JALAN", int(q_in.value))
+                                pdf_bytes = pdf_gen.generate_dokumen_pdf(
+                                    updated_jo,
+                                    "SURAT JALAN",
+                                    int(q_in.value),
+                                    tujuan_nama=t_nama,
+                                    tujuan_alamat=t_alamat,
+                                )
                                 ui.download(pdf_bytes, _download_filename("SJ_KOP", updated_jo.no_po))
                                 ui.notify(msg, type="positive")
                                 refresh_fn("surat_jalan_invoice")
@@ -1969,15 +2137,36 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
         sup_orders = session.exec(select(PurchaseOrderSupplier).order_by(PurchaseOrderSupplier.id.desc())).all()
         cust_po_list = [p.no_po for p in session.exec(select(JobOrder).order_by(JobOrder.id.desc())).all()]
 
+    master_suppliers = services.daftar_supplier()
+    master_sup_map = {ms.nama_supplier: ms for ms in master_suppliers}
+    master_sup_names = list(master_sup_map.keys())
+
     with ui.expansion("Buat PO Baru ke Supplier", icon="add_shopping_cart", value=True).classes("w-full bg-white shadow mb-4"):
         with ui.row().classes("w-full gap-2 flex-wrap"):
             no_po_sup = ui.input("No. PO Supplier (mis. PO-SUP-001)").classes("w-56").props("outlined dense")
-            nama_sup = ui.input("Nama Supplier").classes("w-64").props("outlined dense")
-            kontak_sup = ui.input("Kontak / Alamat Supplier").classes("w-64").props("outlined dense")
+            if master_sup_names:
+                def on_pick_master_sup(e):
+                    ms = master_sup_map.get(e.value or "")
+                    if ms:
+                        nama_sup.set_value(ms.nama_supplier)
+                        kontak_txt = " / ".join(p for p in (ms.pic, ms.telepon) if p)
+                        kontak_sup.set_value(kontak_txt)
+                        alamat_sup_in.set_value(ms.alamat or "")
+
+                ui.select(
+                    options=master_sup_names,
+                    label="Pilih dari Master Supplier",
+                    on_change=on_pick_master_sup,
+                    clearable=True,
+                ).classes("w-64").props("outlined dense")
+            nama_sup = ui.input("Nama Supplier").classes("w-60").props("outlined dense")
+            kontak_sup = ui.input("Kontak / PIC / Telp Supplier").classes("w-56").props("outlined dense")
             if cust_po_list:
                 ref_po_c = ui.select(options=cust_po_list, label="Ref. PO Customer (Opsional)", clearable=True).classes("w-52").props("outlined dense")
             else:
                 ref_po_c = ui.input("Ref. PO Customer (Opsional)").classes("w-52").props("outlined dense")
+
+        alamat_sup_in = ui.input("Alamat Supplier (otomatis dari Master Supplier)").classes("w-full mt-2").props("outlined dense")
 
         preview_sup = ui.label("Subtotal: Rp 0 | +PPN: Rp 0 => Total PO Supplier: Rp 0").classes(
             "text-sm font-semibold text-blue-700 mt-1"
@@ -2012,6 +2201,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                     "no_po_supplier": no_po_sup.value or "",
                     "nama_supplier": nama_sup.value or "",
                     "kontak_supplier": kontak_sup.value or "",
+                    "alamat_supplier": alamat_sup_in.value or "",
                     "referensi_po_customer": ref_po_c.value or "",
                     "items": sup_items_editor["get_items"](),
                     "ppn_persen": ppn_s.value if ppn_s.value is not None else 0.0,
@@ -2085,17 +2275,46 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                             pdf_bytes = pdf_gen.generate_po_supplier_pdf(item)
                             ui.download(pdf_bytes, _download_filename("PO_SUP_KOP", item.no_po_supplier))
 
+                        def cetak_sj_sup_form(item=s):
+                            pdf_bytes = pdf_gen.generate_surat_jalan_po_supplier_pdf(item, preprinted=True)
+                            ui.download(pdf_bytes, _download_filename("SJ_SUP_FORM", item.no_po_supplier))
+
+                        def cetak_sj_sup_kop(item=s):
+                            pdf_bytes = pdf_gen.generate_surat_jalan_po_supplier_pdf(item, preprinted=False)
+                            ui.download(pdf_bytes, _download_filename("SJ_SUP_KOP", item.no_po_supplier))
+
                         ui.button("Cetak Form Jadi", icon="print", on_click=cetak_po_sup_form).props("size=sm color=primary")
                         ui.button("PDF Kop", icon="picture_as_pdf", on_click=cetak_po_sup_pdf).props("size=sm flat color=primary")
+                        ui.button("SJ Form", icon="local_shipping", on_click=cetak_sj_sup_form).props("size=sm color=amber")
+                        ui.button("SJ Kop", icon="picture_as_pdf", on_click=cetak_sj_sup_kop).props("size=sm flat color=amber")
 
                         def buka_edit_sup(item=s):
                             with ui.dialog() as dlg, ui.card().classes("p-5 w-[920px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
                                 ui.label(f"Edit PO Supplier — {item.no_po_supplier}").classes("text-lg font-bold mb-2")
                                 with ui.row().classes("w-full gap-2 flex-wrap"):
                                     es_no = ui.input("No. PO Supplier", value=item.no_po_supplier).classes("w-52").props("outlined dense")
+                                    if master_sup_names:
+                                        def on_pick_edit_ms(e):
+                                            ms = master_sup_map.get(e.value or "")
+                                            if ms:
+                                                es_sup.set_value(ms.nama_supplier)
+                                                es_kontak.set_value(" / ".join(p for p in (ms.pic, ms.telepon) if p))
+                                                es_alamat.set_value(ms.alamat or "")
+
+                                        ui.select(
+                                            options=master_sup_names,
+                                            label="Pilih dari Master Supplier",
+                                            on_change=on_pick_edit_ms,
+                                            clearable=True,
+                                        ).classes("w-60").props("outlined dense")
                                     es_sup = ui.input("Nama Supplier", value=item.nama_supplier).classes("w-60").props("outlined dense")
-                                    es_kontak = ui.input("Kontak / Alamat Supplier", value=item.kontak_supplier).classes("w-60").props("outlined dense")
+                                    es_kontak = ui.input("Kontak / PIC / Telp Supplier", value=item.kontak_supplier).classes("w-56").props("outlined dense")
                                     es_ref = ui.input("Ref. PO Customer", value=item.referensi_po_customer).classes("w-48").props("outlined dense")
+
+                                es_alamat = ui.input(
+                                    "Alamat Supplier",
+                                    value=getattr(item, "alamat_supplier", "") or services.cari_alamat_supplier(item.nama_supplier),
+                                ).classes("w-full mt-2").props("outlined dense")
 
                                 es_prev = ui.label("").classes("text-sm font-semibold text-blue-700 mt-1")
 
@@ -2134,6 +2353,7 @@ def tampil_modul_po_supplier(user: dict, refresh_fn):
                                             "no_po_supplier": es_no.value or "",
                                             "nama_supplier": es_sup.value or "",
                                             "kontak_supplier": es_kontak.value or "",
+                                            "alamat_supplier": es_alamat.value or "",
                                             "referensi_po_customer": es_ref.value or "",
                                             "items": es_editor["get_items"](),
                                             "ppn_persen": es_ppn.value if es_ppn.value is not None else 0.0,
